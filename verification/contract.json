@@ -1,0 +1,11 @@
+{
+  "module": "WebProof",
+  "bridge": true,
+  "spec": "47c373e26e09dc0f3d816dd233759e9ce6121cd5",
+  "cases": {
+    "Router.normalize_segments": 111,
+    "Router.resolve": 238,
+    "Page.page_bounds": 329,
+    "Limit.check_window": 280
+  }
+}

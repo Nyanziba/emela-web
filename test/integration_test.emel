@@ -1,0 +1,120 @@
+import Auth
+import Auth.{Principal, TestAuth}
+import Lib
+import Limit
+import Limit.{StateRateLimiter}
+import Log
+import Log.{TestLogger}
+import Page
+import Page.{PageResult}
+import Router
+import Std.Clock.{TestClock}
+import Std.Dynamic.{Decode, Encode}
+import Std.Http.Request.{Get, Post, Request}
+import Std.Http.Response.{Response}
+import Std.Instant
+import Std.Map
+import Std.State
+import TestClient
+
+type TaskItem(id: Int, title: String) derive Eq, Encode, Decode
+type CreateTask(title: String) derive Encode, Decode
+
+@test
+fn full_in_memory_api_flow() {
+  tokens = Map.from_list([("tok", Principal(subject: "dev", roles: ["writer"]))])
+  start = Instant.from_unix_milliseconds(Int64.from_int(1000))
+  specs = [
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/health")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks")),
+    Router.MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks")),
+  ]
+
+  app = |req: Request| {
+    Log.request_logger(
+      req,
+      |r| Limit.rate_limit_middleware(
+        |x| Lib.header_or(x, "x-client", "anon"),
+        r,
+        |y| Router.with_path(y, |path| {
+          Router.resolve(specs, y.method, path) match {
+            Router.Matched(0, _) -> Lib.json(200, "ok")
+            Router.Matched(1, _) -> Lib.catch_http_errors(|| {
+              page = Lib.query_int(y, "page", 1)
+              limit = Lib.query_int(y, "limit", 2)
+              items = [
+                TaskItem(id: 1, title: "a"),
+                TaskItem(id: 2, title: "b"),
+                TaskItem(id: 3, title: "c"),
+              ]
+              paged = Page.slice_list(items, page, limit) escape {
+                Page.InvalidPage(..) -> fail Lib.bad_request(
+                  "invalid_page",
+                  "page and limit must be >= 1",
+                )
+              }
+              Lib.json(200, paged)
+            })
+            Router.Matched(2, _) -> Lib.catch_http_errors(|| {
+              _ = Auth.require_role(y, "writer")
+              body: CreateTask = Lib.read_json(y)
+              Lib.json(201, TaskItem(id: 4, title: body.title))
+            })
+            Router.Matched(_, _) -> Lib.problem(
+              500,
+              "router_error",
+              "Internal Server Error",
+              "Bad route index",
+            )
+            Router.MethodNotAllowed(allowed) -> Lib.method_not_allowed(allowed)
+            Router.NotFound      -> Lib.problem(404, "not_found", "Not Found", "Not found")
+          }
+        }),
+      ),
+    )
+  }
+
+  (outcomes, logs) = State.run(
+    [],
+    || with TestLogger {
+      (res_inner, _) = State.run(
+        start,
+        || with TestClock {
+          (out, _) = State.run(
+            Limit.empty_store(),
+            || with StateRateLimiter(window_seconds: 60, max_requests: 10) {
+              with TestAuth(tokens:) {
+                r_list = TestClient.send(app, TestClient.get("/tasks?page=2&limit=2"))
+                r_unauth = TestClient.send(
+                  app,
+                  TestClient.post_json("/tasks", CreateTask(title: "x")),
+                )
+                r_create = TestClient.send(
+                  app,
+                  TestClient.post_json("/tasks", CreateTask(title: "ship"))
+                    |> TestClient.with_bearer("tok"),
+                )
+                r_405 = TestClient.send(app, Request.new(Post, "/health"))
+                (r_list, r_unauth, r_create, r_405)
+              }
+            },
+          )
+          out
+        },
+      )
+      res_inner
+    },
+  )
+
+  (r_list, r_unauth, r_create, r_405) = outcomes
+  assert r_list.status == 200
+  paged: PageResult[TaskItem] = TestClient.decode_json(r_list)
+  assert paged.items == [TaskItem(id: 3, title: "c")]
+  assert paged.meta.total == 3 && paged.meta.total_pages == 2
+  assert r_unauth.status == 401
+  assert r_create.status == 201
+  created: TaskItem = TestClient.decode_json(r_create)
+  assert created == TaskItem(id: 4, title: "ship")
+  assert r_405.status == 405 && Response.header(r_405, "allow") == Some("GET")
+  assert List.length(logs) == 4
+}

@@ -1,0 +1,20 @@
+[pome]
+name = "github.com/Nyanziba/emela-web-bun-sqlite"
+version = "0.1.0"
+emela = "0.29.2"
+targets = ["js"]
+
+[dependencies]
+"github.com/Nyanziba/emela-web" = "v0.1.0"
+"github.com/Nyanziba/emela-data" = "v0.2.0"
+"github.com/emela-lang/x/sql" = "v0.5.0"
+"github.com/emela-lang/x/platform-bun" = "v0.3.1"
+
+[replace]
+"github.com/Nyanziba/emela-web" = { path = "../.." }
+"github.com/Nyanziba/emela-data" = { path = "../../../emela-ai/data" }
+"github.com/emela-lang/x/sql" = { path = "../../../emela-x/sql" }
+"github.com/emela-lang/x/platform-bun" = { path = "../../../emela-x/platform-bun" }
+
+[external]
+allow = ["github.com/emela-lang/x/platform-bun"]

@@ -1,0 +1,11 @@
+[pome]
+name = "github.com/Nyanziba/emela-web/verification/runner"
+version = "0.1.0"
+emela = "0.29.2"
+
+[dependencies]
+"github.com/Nyanziba/emela-web" = "v0.1.0"
+
+[replace]
+"github.com/Nyanziba/emela-web" = { path = "../.." }
+"github.com/Nyanziba/emela-data" = { path = "../../../emela-ai/data" }

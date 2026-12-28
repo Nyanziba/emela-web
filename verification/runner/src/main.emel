@@ -1,0 +1,325 @@
+import Std.Console.{Console, SystemConsole}
+import Std.Http.Request.{Delete, Get, Head, Method, Options, Patch, Post, Put}
+import Std.Json
+import Std.Map
+import Web.Limit.{InvalidLimit, WindowState}
+import Web.Page.{InvalidPage}
+import Web.Router.{Literal, MatchSpec, Matched, MethodNotAllowed, NotFound, Param, UnsafePath}
+
+# Generate keys independently of Cases.lean so differential testing catches any drift.
+const LARGEST: Int = 2147483647
+const SMALLEST: Int = -2147483647 - 1
+
+fn emit(key: String, value: String) -> () uses { Console } {
+  output <- Console
+  output.print_line("#{key}\t#{value}")
+}
+
+fn sequences[A](symbols: List[A], n: Int) -> List[List[A]] {
+  if n == 0 {
+    [[]]
+  } else {
+    tails = sequences(symbols, n - 1)
+    List.flat_map(symbols, |s| List.map(tails, |tail| [s, ..tail]))
+  }
+}
+
+fn fmt_bool(b: Bool) -> String {
+  if b { "true" } else { "false" }
+}
+
+fn fmt_method(m: Method) -> String {
+  m match {
+    Get     -> "GET"
+    Head    -> "HEAD"
+    Post    -> "POST"
+    Put     -> "PUT"
+    Patch   -> "PATCH"
+    Delete  -> "DELETE"
+    Options -> "OPTIONS"
+  }
+}
+
+fn emit_normalize(raw: List[String]) -> () uses { Console } {
+  key = "normalize_segments #{Json.encode(raw)}"
+  value = Json.encode(Router.normalize_segments(raw)) escape {
+    UnsafePath(segment:) -> "UnsafePath #{segment}"
+  }
+  emit(key, value)
+}
+
+fn emit_resolve(table: String, specs: List[MatchSpec], method: Method, path: List[String]) -> ()
+  uses { Console } {
+  key = "resolve #{table} #{fmt_method(method)} #{Json.encode(path)}"
+  value = Router.resolve(specs, method, path) match {
+    Matched(index, params) -> {
+      pairs = List.map(Map.to_list(params), |(k, v)| [k, v])
+      "Matched #{index} #{Json.encode(pairs)}"
+    }
+    MethodNotAllowed(allowed) -> {
+      names = List.join(List.map(allowed, fmt_method), ",")
+      "MethodNotAllowed #{names}"
+    }
+    NotFound -> "NotFound"
+  }
+  emit(key, value)
+}
+
+fn emit_page(total: Int, page: Int, limit: Int) -> () uses { Console } {
+  key = "page_bounds #{total} #{page} #{limit}"
+  value = {
+    m = Page.page_bounds(total, page, limit)
+    "Ok #{m.total_pages} #{m.from} #{m.to} #{fmt_bool(m.has_prev)} #{fmt_bool(m.has_next)}"
+  } escape {
+    InvalidPage(page: p, limit: l, total: t) -> "InvalidPage #{p} #{l} #{t}"
+  }
+  emit(key, value)
+}
+
+fn emit_limit(ws: Int, cnt: Int, now: Int, win: Int, max_req: Int) -> () uses { Console } {
+  key = "check_window #{ws} #{cnt} #{now} #{win} #{max_req}"
+  value = {
+    d = Limit.check_window(WindowState(window_start: ws, count: cnt), now, win, max_req)
+    "Ok #{fmt_bool(d.allowed)} #{d.remaining} #{d.retry_after} #{d.next.window_start} #{d.next.count}"
+  } escape {
+    InvalidLimit(window: w, max_requests: m) -> "InvalidLimit #{w} #{m}"
+  }
+  emit(key, value)
+}
+
+fn all_methods() -> List[Method] {
+  [Get, Head, Post, Put, Patch, Delete, Options]
+}
+
+fn basic_specs() -> List[MatchSpec] {
+  [
+    MatchSpec(method: Post, pattern: [Literal("tasks")]),
+    MatchSpec(method: Get, pattern: [Literal("tasks")]),
+    MatchSpec(method: Post, pattern: [Literal("tasks")]),
+    MatchSpec(method: Delete, pattern: [Literal("tasks"), Param("id")]),
+    MatchSpec(method: Get, pattern: [Literal("tasks"), Param("id")]),
+    MatchSpec(method: Get, pattern: [Literal("tasks"), Literal("special")]),
+    MatchSpec(
+      method: Put,
+      pattern: [Literal("tasks"), Param("id"), Literal("items"), Param("item")],
+    ),
+    MatchSpec(
+      method: Patch,
+      pattern: [Literal("tasks"), Param("id"), Literal("items"), Param("item")],
+    ),
+    MatchSpec(
+      method: Options,
+      pattern: [Literal("tasks"), Param("id"), Literal("items"), Param("item")],
+    ),
+    MatchSpec(method: Head, pattern: [Literal("health")]),
+    MatchSpec(method: Get, pattern: [Literal("dup"), Param("x"), Param("x")]),
+    MatchSpec(method: Get, pattern: [Literal("rev"), Param("z"), Param("a")]),
+    MatchSpec(method: Get, pattern: [Literal("dup3"), Param("x"), Param("y"), Param("x")]),
+    MatchSpec(method: Get, pattern: [Literal("日本語"), Param("lang")]),
+  ]
+}
+
+fn all7_specs() -> List[MatchSpec] {
+  pat = [Literal("res"), Param("k")]
+  [
+    MatchSpec(method: Options, pattern: pat),
+    MatchSpec(method: Delete, pattern: pat),
+    MatchSpec(method: Patch, pattern: pat),
+    MatchSpec(method: Put, pattern: pat),
+    MatchSpec(method: Post, pattern: pat),
+    MatchSpec(method: Head, pattern: pat),
+    MatchSpec(method: Get, pattern: pat),
+    MatchSpec(method: Delete, pattern: pat),
+    MatchSpec(method: Post, pattern: pat),
+  ]
+}
+
+fn no_patch_specs() -> List[MatchSpec] {
+  pat = [Literal("res"), Param("k")]
+  [
+    MatchSpec(method: Options, pattern: pat),
+    MatchSpec(method: Delete, pattern: pat),
+    MatchSpec(method: Put, pattern: pat),
+    MatchSpec(method: Post, pattern: pat),
+    MatchSpec(method: Head, pattern: pat),
+    MatchSpec(method: Get, pattern: pat),
+    MatchSpec(method: Get, pattern: pat),
+  ]
+}
+
+fn no_get_opt_specs() -> List[MatchSpec] {
+  pat = [Literal("res"), Param("k")]
+  [
+    MatchSpec(method: Delete, pattern: pat),
+    MatchSpec(method: Patch, pattern: pat),
+    MatchSpec(method: Put, pattern: pat),
+    MatchSpec(method: Post, pattern: pat),
+    MatchSpec(method: Head, pattern: pat),
+    MatchSpec(method: Put, pattern: pat),
+  ]
+}
+
+fn subset_specs() -> List[MatchSpec] {
+  [
+    MatchSpec(method: Delete, pattern: [Literal("only_del_get")]),
+    MatchSpec(method: Get, pattern: [Literal("only_del_get")]),
+    MatchSpec(method: Delete, pattern: [Literal("only_del_get")]),
+    MatchSpec(method: Options, pattern: [Literal("only_opt_head")]),
+    MatchSpec(method: Head, pattern: [Literal("only_opt_head")]),
+    MatchSpec(method: Patch, pattern: [Literal("only_patch")]),
+    MatchSpec(method: Post, pattern: []),
+    MatchSpec(method: Get, pattern: []),
+  ]
+}
+
+fn mounted_specs() -> List[MatchSpec] {
+  pfx = [Literal("api"), Literal("v1")]
+  List.map(basic_specs(), |s| MatchSpec(method: s.method, pattern: List.append(pfx, s.pattern)))
+}
+
+fn normalize_cases() -> () uses { Console } {
+  List.each(List.range(0, 4), |n| {
+    List.each(sequences(["", ".", "..", "a"], n), emit_normalize)
+  })
+  extra = [
+    ["", "api", "", "v1", "tasks", ""],
+    ["...", "..a", "a..", ".hidden", "a.b"],
+    ["api", ".", "tasks"],
+    ["api", "..", "tasks"],
+    ["a", "b", "c", "d", "e"],
+    ["", "a", "", "b", "", "c", ""],
+    ["x", ".", "y", ".."],
+    [".a", "b.", "c.d", "..x"],
+    ["0", "1", "2"],
+    ["foo", "", "", "bar"],
+    ["", "", "", ""],
+    ["a", "a", "a", "a"],
+    ["a", "a", "a", "."],
+    ["a", "a", "a", ".."],
+    ["users", "42", "profile"],
+    [" "],
+    ["...."],
+    ["../secret"],
+    ["..\\secret"],
+    ["a/b"],
+    ["a\\b"],
+    ["日本語", "café"],
+    ["ok", ".", ".."],
+    ["ok", "..", "."],
+    ["a/b", ".."],
+    ["a\\b", "."],
+  ]
+  List.each(extra, emit_normalize)
+}
+
+fn run_table(name: String, specs: List[MatchSpec], paths: List[List[String]]) -> ()
+  uses { Console } {
+  methods = all_methods()
+  List.each(paths, |path| {
+    List.each(methods, |m| emit_resolve(name, specs, m, path))
+  })
+}
+
+fn resolve_cases() -> () uses { Console } {
+  empty_specs: List[MatchSpec] = []
+  run_table("empty", empty_specs, [[], ["tasks"]])
+  run_table(
+    "basic",
+    basic_specs(),
+    [
+      [],
+      ["tasks"],
+      ["tasks", "42"],
+      ["tasks", "special"],
+      ["tasks", "7", "items", "abc"],
+      ["health"],
+      ["dup", "first", "second"],
+      ["unknown"],
+      ["healthx"],
+      ["HEALTH"],
+      [" tasks"],
+      ["tasks "],
+      ["tasks", "7", "wrong", "abc"],
+      ["日本語", "café"],
+      ["rev", "first", "second"],
+      ["dup3", "1", "2", "3"],
+    ],
+  )
+  run_table("all7", all7_specs(), [["res", "1"], ["res"]])
+  run_table("no_patch", no_patch_specs(), [["res", "1"]])
+  run_table("no_get_opt", no_get_opt_specs(), [["res", "1"]])
+  run_table(
+    "subsets",
+    subset_specs(),
+    [[], ["only_del_get"], ["only_opt_head"], ["only_patch"], ["other"]],
+  )
+  run_table(
+    "mounted",
+    mounted_specs(),
+    [
+      ["api", "v1", "tasks"],
+      ["api", "v1", "tasks", "42"],
+      ["api", "v1", "tasks", "special"],
+      ["api", "v1", "tasks", "7", "items", "abc"],
+      ["api", "v1", "health"],
+      ["api", "v1", "dup", "p1", "p2"],
+      ["tasks"],
+    ],
+  )
+}
+
+fn page_cases() -> () uses { Console } {
+  totals = [SMALLEST, -1, 0, 1, 5, 10, 25, LARGEST - 1, LARGEST]
+  pages = [-1, 0, 1, 2, 3, LARGEST]
+  limits = [-1, 0, 1, 5, 10, LARGEST]
+  List.each(totals, |t| {
+    List.each(pages, |p| {
+      List.each(limits, |l| emit_page(t, p, l))
+    })
+  })
+  emit_page(LARGEST, 1073741824, 2)
+  emit_page(LARGEST, 1073741825, 2)
+  emit_page(LARGEST, LARGEST, 2)
+  emit_page(10, SMALLEST, 1)
+  emit_page(10, 1, SMALLEST)
+}
+
+fn limit_cases() -> () uses { Console } {
+  states = [
+    (SMALLEST, 0),
+    (-1, 0),
+    (0, -1),
+    (0, 0),
+    (0, 1),
+    (0, 2),
+    (100, 1),
+    (100, 2),
+    (LARGEST - 7, 2),
+  ]
+  nows = [-1, 0, 99, 109, 110, LARGEST]
+  configs = [(0, 2), (10, 0), (10, 1), (10, 2), (60, LARGEST)]
+  List.each(states, |(ws, cnt)| {
+    List.each(nows, |now| {
+      List.each(configs, |(win, max_req)| emit_limit(ws, cnt, now, win, max_req))
+    })
+  })
+  emit_limit(0, 0, LARGEST, LARGEST, 1)
+  emit_limit(1, 0, LARGEST, LARGEST, 1)
+  emit_limit(1, 1, LARGEST, LARGEST, 1)
+  emit_limit(0, LARGEST - 1, 0, 10, LARGEST)
+  emit_limit(0, LARGEST, 0, 10, LARGEST)
+  emit_limit(LARGEST, 0, LARGEST, 1, 1)
+  emit_limit(LARGEST, 1, LARGEST, 1, 1)
+  emit_limit(LARGEST, 1, LARGEST - 1, 1, 1)
+  emit_limit(0, 0, 0, SMALLEST, 2)
+  emit_limit(0, 0, 0, 10, SMALLEST)
+}
+
+fn main() {
+  with SystemConsole {
+    normalize_cases()
+    resolve_cases()
+    page_cases()
+    limit_cases()
+  }
+}

@@ -1,0 +1,81 @@
+import Data
+import Data.{InvalidLength, InvalidRange, InvalidSize}
+import Std.Array.{Array}
+import Std.Dynamic.{Decode, Encode}
+
+## Invalid pagination parameters (`total < 0`, `page < 1`, or `limit < 1`).
+pub error InvalidPage(page: Int, limit: Int, total: Int) derive Eq, Show
+
+## Overflow-safe pagination metadata and half-open slice bounds `[from, to)`.
+pub type PageMeta(
+  page: Int,
+  limit: Int,
+  total: Int,
+  total_pages: Int,
+  from: Int,
+  to: Int,
+  has_prev: Bool,
+  has_next: Bool,
+) derive Eq, Show, Encode, Decode
+
+## A paginated response envelope pairing page items with metadata.
+pub type PageResult[A](items: List[A], meta: PageMeta) derive Eq, Show, Encode, Decode
+
+## Compute overflow-safe 1-based page metadata and half-open `[from, to)` bounds.
+## Rejects `total < 0`, `page < 1`, and `limit < 1`. Safe up to signed 32-bit `Int` max (2147483647).
+pub fn page_bounds(total: Int, page: Int, limit: Int) -> PageMeta fails InvalidPage {
+  if total < 0 || page < 1 || limit < 1 {
+    fail InvalidPage(page:, limit:, total:)
+  }
+  total_pages = if total == 0 { 0 } else { (total - 1) / limit + 1 }
+  offset_pages = page - 1
+  if total == 0 || offset_pages > total / limit {
+    PageMeta(
+      page:,
+      limit:,
+      total:,
+      total_pages:,
+      from: total,
+      to: total,
+      has_prev: total > 0,
+      has_next: False,
+    )
+  } else {
+    from = offset_pages * limit
+    remaining = total - from
+    width = if limit < remaining { limit } else { remaining }
+    to = from + width
+    PageMeta(
+      page:,
+      limit:,
+      total:,
+      total_pages:,
+      from:,
+      to:,
+      has_prev: from > 0,
+      has_next: to < total,
+    )
+  }
+}
+
+## Slice an array according to overflow-safe pagination bounds using `Data.slice_exact`.
+pub fn slice_array[A](items: Array[A], page: Int, limit: Int) -> PageResult[A]
+  fails InvalidPage | InvalidRange {
+  meta = page_bounds(Array.size(items), page, limit)
+  slice = Data.slice_exact(items, meta.from, meta.to)
+  PageResult(items: Array.to_list(slice), meta:)
+}
+
+## Slice a list according to overflow-safe pagination bounds.
+pub fn slice_list[A](items: List[A], page: Int, limit: Int) -> PageResult[A] fails InvalidPage {
+  meta = page_bounds(List.length(items), page, limit)
+  page_items = items
+    |> List.drop(meta.from)
+    |> List.take(meta.to - meta.from)
+  PageResult(items: page_items, meta:)
+}
+
+## Partition `[0, total)` into batch ranges of `size` using `Data.chunk_ranges`.
+pub fn batch_ranges(total: Int, size: Int) -> List[(Int, Int)] fails InvalidSize | InvalidLength {
+  Data.chunk_ranges(total, size)
+}

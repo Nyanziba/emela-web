@@ -1,0 +1,49 @@
+import Data.JsonLines
+import Std.Dynamic.{Decode, DecodeErrors, Encode}
+import Std.Http.Request.{Get, Post, Request}
+import Std.Http.Response.{Response}
+import Std.Json.{SyntaxError}
+import Lib
+
+## Send a request directly to an in-memory handler function.
+pub fn send[R](app: fn(Request) -> Response uses { R }, req: Request) -> Response uses { R } {
+  app(req)
+}
+
+## Build a `GET` request for an in-memory test call.
+pub fn get(url: String) -> Request {
+  Request.new(Get, url)
+}
+
+## Build a `POST` request with a JSON-encoded body and `content-type: application/json`.
+pub fn post_json[A: Encode](url: String, value: A) -> Request {
+  Request.new(Post, url)
+    |> Request.add_header("content-type", "application/json")
+    |> set_body(Json.encode(value))
+}
+
+## Build a `POST` request with a JSON Lines body and `content-type: application/x-ndjson`.
+pub fn post_jsonl[A: Encode](url: String, rows: List[A]) -> Request {
+  Request.new(Post, url)
+    |> Request.add_header("content-type", "application/x-ndjson")
+    |> set_body(JsonLines.encode(rows))
+}
+
+fn set_body(req: Request, body: String) -> Request {
+  Request(method: req.method, url: req.url, headers: req.headers, body:)
+}
+
+## Attach an `Authorization: Bearer <token>` header to a request.
+pub fn with_bearer(req: Request, token: String) -> Request {
+  Request.add_header(req, "authorization", "Bearer #{token}")
+}
+
+## Decode a JSON response body into type `A`.
+pub fn decode_json[A: Decode](res: Response) -> A fails SyntaxError | DecodeErrors {
+  Json.decode_all(res.body)
+}
+
+## Decode an RFC 9457 `Problem` response body.
+pub fn decode_problem(res: Response) -> Lib.Problem fails SyntaxError | DecodeErrors {
+  Json.decode_all(res.body)
+}

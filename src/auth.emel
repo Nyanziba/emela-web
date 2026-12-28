@@ -1,0 +1,153 @@
+import Std.Dynamic.{Decode, Encode}
+import Std.Http.Request.{Request}
+import Std.Map.{Map}
+import Lib
+
+## An authenticated identity carrying a subject and granted roles.
+pub type Principal(subject: String, roles: List[String]) derive Eq, Show, Encode, Decode
+
+## An authentication failure reported by an `Auth` handler.
+pub error AuthError(code: String, detail: String) derive Eq, Show
+
+## Token verification effect for backend handlers.
+pub effect Auth {
+  suspend fn verify(token: String) -> Principal fails AuthError
+}
+
+## Test handler mapping static bearer tokens to principals.
+pub handler TestAuth(tokens: Map[String, Principal]): Auth {
+  init(tokens: Map[String, Principal]) {
+    Self(tokens:)
+  }
+  suspend fn verify(token, resume) {
+    Map.get(self.tokens, token) match {
+      Some(principal) -> resume(principal)
+      None            -> fail AuthError(code: "invalid_token", detail: "Token was not recognized")
+    }
+  }
+}
+
+fn is_ows(cp: Int) -> Bool {
+  cp == 32 || cp == 9
+}
+
+fn drop_leading_ows(cps: List[Int]) -> List[Int] {
+  cps match {
+    []           -> []
+    [cp, ..rest] -> if is_ows(cp) { drop_leading_ows(rest) } else { cps }
+  }
+}
+
+fn trim_ows(cps: List[Int]) -> List[Int] {
+  cps |> drop_leading_ows |> List.reverse |> drop_leading_ows |> List.reverse
+}
+
+fn ascii_lower(cp: Int) -> Int {
+  if cp >= 65 && cp <= 90 {
+    cp + 32
+  } else {
+    cp
+  }
+}
+
+fn is_b64_char(cp: Int) -> Bool {
+  (
+    (cp >= 65 && cp <= 90)
+      || (cp >= 97 && cp <= 122)
+      || (cp >= 48 && cp <= 57)
+      || cp == 45
+      || cp == 46
+      || cp == 95
+      || cp == 126
+      || cp == 43
+      || cp == 47
+  )
+}
+
+fn check_b64_pad(cps: List[Int]) -> Bool {
+  cps match {
+    []           -> True
+    [cp, ..rest] -> if cp == 61 { check_b64_pad(rest) } else { False }
+  }
+}
+
+fn check_b64_rest(cps: List[Int]) -> Bool {
+  cps match {
+    [] -> True
+    [cp, ..rest] -> {
+      if is_b64_char(cp) {
+        check_b64_rest(rest)
+      } else {
+        if cp == 61 {
+          check_b64_pad(rest)
+        } else {
+          False
+        }
+      }
+    }
+  }
+}
+
+fn is_valid_b64token(cps: List[Int]) -> Bool {
+  cps match {
+    []           -> False
+    [cp, ..rest] -> if is_b64_char(cp) { check_b64_rest(rest) } else { False }
+  }
+}
+
+## Parse a case-insensitive `Bearer <token>` header value using RFC 6750 §2.1 `b64token` syntax.
+## Rejects extra whitespace after `Bearer `, NBSP, commas, control characters, and non-ASCII bytes.
+pub fn parse_bearer(header_value: String) -> Option[String] {
+  trimmed = trim_ows(String.code_points(header_value))
+  if List.length(trimmed) <= 7 {
+    None
+  } else {
+    prefix = List.map(List.take(trimmed, 7), ascii_lower)
+    if prefix != [98, 101, 97, 114, 101, 114, 32] {
+      None
+    } else {
+      token_cps = List.drop(trimmed, 7)
+      if is_valid_b64token(token_cps) {
+        Some(String.join(List.map(token_cps, |cp| Option.or(String.from_code_point(cp), "")), ""))
+      } else {
+        None
+      }
+    }
+  }
+}
+
+## Extract a Bearer token from the request's single `Authorization` header.
+## Returns `None` when the header is missing, duplicated, or malformed.
+pub fn bearer_token(req: Request) -> Option[String] {
+  Request.header_values(req, "authorization") match {
+    [value] -> parse_bearer(value)
+    _       -> None
+  }
+}
+
+## Check whether `principal` holds `role`.
+pub fn has_role(principal: Principal, role: String) -> Bool {
+  List.any(principal.roles, |r| r == role)
+}
+
+## Authenticate the request using the `Auth` effect; fails with 401 when missing or invalid.
+pub fn authenticate(req: Request) -> Principal fails Lib.HttpError uses { Auth } {
+  token = bearer_token(req) match {
+    Some(t) -> t
+    None    -> fail Lib.unauthorized("missing_token", "Missing or malformed Bearer token")
+  }
+  auth <- Auth
+  auth.verify(token) escape {
+    AuthError(code:, detail:) -> fail Lib.unauthorized(code, detail)
+  }
+}
+
+## Authenticate the request and require `role`; fails with 401 or 403.
+pub fn require_role(req: Request, role: String) -> Principal fails Lib.HttpError uses { Auth } {
+  principal = authenticate(req)
+  if has_role(principal, role) {
+    principal
+  } else {
+    fail Lib.forbidden("forbidden", "Missing required role `#{role}`")
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "crud_router_405",
+      "title": "Route /items and /items/:id with canonical 405 Allow and traversal guard",
+      "signature": "pub fn handle_items(req: Request) -> Response",
+      "prompt": "Route GET /items (200 \"list\"), POST /items (201 \"created\"), GET /items/:id (200 \"item:<id>\"), and DELETE /items/:id (204 empty). Return 400 on dot/dotdot traversal paths, 405 with canonical Allow header on method mismatch, and 404 otherwise.",
+      "brief_apis": [
+        "Web.Router.MatchSpec",
+        "Web.Router.parse_pattern",
+        "Web.Router.with_path",
+        "Web.Router.resolve",
+        "Web.Router.param",
+        "Web.method_not_allowed"
+      ],
+      "public_test_baseline": "import Lib\nimport Std.Http.Request.{Delete, Get, Post, Put, Request}\nimport Std.Http.Response.{Response}\n\nfn subject(req: Request) -> Response {\n  Lib.handle_items(req)\n}\n\n@test\nfn basic_routes_and_405() {\n  assert subject(Request.new(Get, \"/items\")).status == 200\n  assert subject(Request.new(Post, \"/items\")).status == 201\n  r = subject(Request.new(Put, \"/items\"))\n  assert r.status == 405 && Response.header(r, \"allow\") == Some(\"GET, POST\")\n}\n",
+      "public_test_enhanced": "import Lib\nimport Std.Http.Request.{Delete, Get, Post, Put, Request}\nimport Std.Http.Response.{Response}\n\nfn subject(req: Request) -> Response {\n  Lib.handle_items(req)\n}\n\n@test\nfn basic_routes_and_405() {\n  assert subject(Request.new(Get, \"/items\")).status == 200\n  assert subject(Request.new(Post, \"/items\")).status == 201\n  r = subject(Request.new(Put, \"/items\"))\n  assert r.status == 405 && Response.header(r, \"allow\") == Some(\"GET, POST\")\n}\n",
+      "hidden_test": "import Lib\nimport Std.Http.Request.{Delete, Get, Patch, Request}\nimport Std.Http.Response.{Response}\n\nfn subject(req: Request) -> Response {\n  Lib.handle_items(req)\n}\n\n@test\nfn hidden_edge_cases() {\n  assert subject(Request.new(Get, \"/items/42\")).body == \"item:42\"\n  assert subject(Request.new(Delete, \"/items/42\")).status == 204\n  r405 = subject(Request.new(Patch, \"/items/42\"))\n  assert r405.status == 405 && Response.header(r405, \"allow\") == Some(\"GET, DELETE\")\n  assert subject(Request.new(Get, \"/items/../secret\")).status == 400\n  assert subject(Request.new(Get, \"/missing\")).status == 404\n}\n",
+      "reference_solution": "import Std.Http.Request.{Delete, Get, Post, Request}\nimport Std.Http.Response.{Response}\nimport Web\nimport Web.Router\n\npub fn handle_items(req: Request) -> Response {\n  specs = [\n    Router.MatchSpec(method: Get, pattern: Router.parse_pattern(\"/items\")),\n    Router.MatchSpec(method: Post, pattern: Router.parse_pattern(\"/items\")),\n    Router.MatchSpec(method: Get, pattern: Router.parse_pattern(\"/items/:id\")),\n    Router.MatchSpec(method: Delete, pattern: Router.parse_pattern(\"/items/:id\")),\n  ]\n  Router.with_path(\n    req,\n    |path| Router.resolve(specs, req.method, path) match {\n      Router.Matched(0, _)      -> Web.text(200, \"list\")\n      Router.Matched(1, _)      -> Web.text(201, \"created\")\n      Router.Matched(2, params) -> Web.catch_http_errors(|| {\n        id = Router.param(params, \"id\")\n        Web.text(200, \"item:#{id}\")\n      })\n      Router.Matched(3, _)             -> Web.no_content(204)\n      Router.Matched(_, _)             -> Web.problem(500, \"router_error\", \"Internal Server Error\", \"Bad route\")\n      Router.MethodNotAllowed(allowed) -> Web.method_not_allowed(allowed)\n      Router.NotFound                  -> Web.problem(404, \"not_found\", \"Not Found\", \"Not found\")\n    },\n  )\n}\n"
+    },
+    {
+      "id": "json_decode_problem",
+      "title": "Decode JSON payload and return RFC 9457 Problem on syntax/schema errors",
+      "signature": "pub type CreateUser(name: String, age: Int) derive Eq, Encode, Decode\npub fn create_user(req: Request) -> Response",
+      "prompt": "Decode the JSON body of `req` as `CreateUser` using `Web.read_json`. Reject negative `age` with 422 Problem JSON (code `validation_error` and one `FieldError` on path `age`). Return 201 JSON echoing the created `CreateUser` on success.",
+      "brief_apis": [
+        "Web.read_json",
+        "Web.catch_http_errors",
+        "Web.unprocessable",
+        "Web.FieldError",
+        "Web.json"
+      ],
+      "public_test_baseline": "import Lib\nimport Lib.{CreateUser}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.create_user(req)\n}\n\n@test\nfn valid_and_syntax_error() {\n  ok = subject(TestClient.post_json(\"/users\", CreateUser(name: \"Ada\", age: 30)))\n  assert ok.status == 201\n  bad = subject(Request(method: Post, url: \"/users\", headers: [], body: \"{broken\"))\n  assert bad.status == 400\n}\n",
+      "public_test_enhanced": "import Lib\nimport Lib.{CreateUser}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.create_user(req)\n}\n\n@test\nfn valid_and_syntax_error() {\n  ok = subject(TestClient.post_json(\"/users\", CreateUser(name: \"Ada\", age: 30)))\n  assert ok.status == 201\n  bad = subject(Request(method: Post, url: \"/users\", headers: [], body: \"{broken\"))\n  assert bad.status == 400\n}\n",
+      "hidden_test": "import Lib\nimport Lib.{CreateUser}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.{Problem}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.create_user(req)\n}\n\n@test\nfn schema_and_negative_age() {\n  bad_type = subject(Request(method: Post, url: \"/users\", headers: [], body: \"{\\\"name\\\":1,\\\"age\\\":\\\"x\\\"}\"))\n  assert bad_type.status == 422\n  neg = subject(TestClient.post_json(\"/users\", CreateUser(name: \"Ada\", age: -1)))\n  assert neg.status == 422\n  prob: Problem = TestClient.decode_problem(neg)\n  assert prob.code == \"validation_error\"\n  assert List.length(prob.errors) == 1\n  assert (List.get(prob.errors, 0) |> Option.map(|e| e.path)) == Some(\"age\")\n}\n",
+      "reference_solution": "import Std.Dynamic.{Decode, Encode}\nimport Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\nimport Web\nimport Web.{FieldError}\n\npub type CreateUser(name: String, age: Int) derive Eq, Encode, Decode\n\npub fn create_user(req: Request) -> Response {\n  Web.catch_http_errors(|| {\n    user: CreateUser = Web.read_json(req)\n    if user.age < 0 {\n      fail Web.unprocessable(\n        \"validation_error\",\n        \"Age must be non-negative\",\n        [FieldError(path: \"age\", expected: \"Int >= 0\", actual: Int.to_string(user.age))],\n      )\n    }\n    Web.json(201, user)\n  })\n}\n"
+    },
+    {
+      "id": "paginated_list_endpoint",
+      "title": "Serve an overflow-safe paginated JSON list from query params",
+      "signature": "pub fn list_page(req: Request, items: List[String]) -> Response",
+      "prompt": "Read optional `page` (default 1) and `limit` (default 2) integer query parameters using `Web.query_int`, slice `items` via `Web.Page.slice_list`, map `InvalidPage` to 400 Problem JSON (`invalid_page`), and return 200 JSON.",
+      "brief_apis": [
+        "Web.query_int",
+        "Web.Page.slice_list",
+        "Web.Page.InvalidPage",
+        "Web.catch_http_errors",
+        "Web.json"
+      ],
+      "public_test_baseline": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Web.Page.{PageResult}\nimport Web.TestClient\n\nfn subject(req: Request, items: List[String]) -> Response {\n  Lib.list_page(req, items)\n}\n\n@test\nfn default_and_second_page() {\n  r = subject(Request.new(Get, \"/items?page=2&limit=2\"), [\"a\", \"b\", \"c\"])\n  assert r.status == 200\n  p: PageResult[String] = TestClient.decode_json(r)\n  assert p.items == [\"c\"] && p.meta.total_pages == 2\n}\n",
+      "public_test_enhanced": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Web.Page.{PageResult}\nimport Web.TestClient\n\nfn subject(req: Request, items: List[String]) -> Response {\n  Lib.list_page(req, items)\n}\n\n@test\nfn default_and_second_page() {\n  r = subject(Request.new(Get, \"/items?page=2&limit=2\"), [\"a\", \"b\", \"c\"])\n  assert r.status == 200\n  p: PageResult[String] = TestClient.decode_json(r)\n  assert p.items == [\"c\"] && p.meta.total_pages == 2\n}\n",
+      "hidden_test": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Web.Page.{PageResult}\nimport Web.TestClient\n\nfn subject(req: Request, items: List[String]) -> Response {\n  Lib.list_page(req, items)\n}\n\n@test\nfn invalid_and_empty_bounds() {\n  def = subject(Request.new(Get, \"/items\"), [\"a\", \"b\", \"c\"])\n  assert def.status == 200\n  dp: PageResult[String] = TestClient.decode_json(def)\n  assert dp.items == [\"a\", \"b\"] && dp.meta.page == 1 && dp.meta.limit == 2\n  assert subject(Request.new(Get, \"/items?page=0\"), [\"a\"]).status == 400\n  assert subject(Request.new(Get, \"/items?limit=0\"), [\"a\"]).status == 400\n  assert subject(Request.new(Get, \"/items?page=abc\"), [\"a\"]).status == 400\n  past = subject(Request.new(Get, \"/items?page=99&limit=2\"), [\"a\", \"b\"])\n  p: PageResult[String] = TestClient.decode_json(past)\n  assert p.items == [] && p.meta.from == 2 && p.meta.to == 2 && !p.meta.has_next\n}\n",
+      "reference_solution": "import Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\nimport Web\nimport Web.Page\n\npub fn list_page(req: Request, items: List[String]) -> Response {\n  Web.catch_http_errors(|| {\n    page = Web.query_int(req, \"page\", 1)\n    limit = Web.query_int(req, \"limit\", 2)\n    paged = Page.slice_list(items, page, limit) escape {\n      Page.InvalidPage(..) -> fail Web.bad_request(\"invalid_page\", \"page and limit must be >= 1\")\n    }\n    Web.json(200, paged)\n  })\n}\n"
+    },
+    {
+      "id": "bearer_role_guard",
+      "title": "Protect an endpoint with Bearer auth and admin role check",
+      "signature": "pub fn admin_whoami(req: Request) -> Response uses { Auth }",
+      "prompt": "Authenticate `req` with `Web.Auth.require_role(req, \"admin\")`, returning 401 when missing/invalid token, 403 when lacking `admin` role, and 200 JSON containing the `Principal` subject string otherwise.",
+      "brief_apis": [
+        "Web.Auth.Auth",
+        "Web.Auth.require_role",
+        "Web.catch_http_errors",
+        "Web.json"
+      ],
+      "public_test_baseline": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Map\nimport Web.Auth.{Auth, Principal, TestAuth}\n\nfn subject(req: Request) -> Response uses { Auth } {\n  Lib.admin_whoami(req)\n}\n\n@test\nfn missing_and_admin() {\n  tokens = Map.from_list([(\"a\", Principal(subject: \"alice\", roles: [\"admin\"]))])\n  with TestAuth(tokens:) {\n    assert subject(Request.new(Get, \"/admin\")).status == 401\n    req = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer a\")\n    assert subject(req).status == 200\n  }\n}\n",
+      "public_test_enhanced": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Map\nimport Web.Auth.{Auth, Principal, TestAuth}\n\nfn subject(req: Request) -> Response uses { Auth } {\n  Lib.admin_whoami(req)\n}\n\n@test\nfn missing_and_admin() {\n  tokens = Map.from_list([(\"a\", Principal(subject: \"alice\", roles: [\"admin\"]))])\n  with TestAuth(tokens:) {\n    assert subject(Request.new(Get, \"/admin\")).status == 401\n    req = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer a\")\n    assert subject(req).status == 200\n  }\n}\n",
+      "hidden_test": "import Lib\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Map\nimport Web.Auth.{Auth, Principal, TestAuth}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response uses { Auth } {\n  Lib.admin_whoami(req)\n}\n\n@test\nfn forbidden_and_invalid_token() {\n  tokens = Map.from_list([(\"u\", Principal(subject: \"bob\", roles: [\"reader\"])), (\"a\", Principal(subject: \"alice\", roles: [\"admin\"])), (\"c\", Principal(subject: \"carol\", roles: [\"admin\"]))])\n  with TestAuth(tokens:) {\n    r_bad = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer nope\")\n    assert subject(r_bad).status == 401\n    r_user = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer u\")\n    assert subject(r_user).status == 403\n    r_adm = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer a\")\n    who: String = TestClient.decode_json(subject(r_adm))\n    assert who == \"alice\"\n    r_carol = Request.new(Get, \"/admin\") |> Request.add_header(\"authorization\", \"Bearer c\")\n    who2: String = TestClient.decode_json(subject(r_carol))\n    assert who2 == \"carol\"\n  }\n}\n",
+      "reference_solution": "import Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\nimport Web\nimport Web.Auth\nimport Web.Auth.{Auth}\n\npub fn admin_whoami(req: Request) -> Response uses { Auth } {\n  Web.catch_http_errors(|| {\n    principal = Auth.require_role(req, \"admin\")\n    Web.json(200, principal.subject)\n  })\n}\n"
+    },
+    {
+      "id": "rate_limited_ping",
+      "title": "Wrap a ping endpoint with per-client rate limiting",
+      "signature": "pub fn limited_ping(req: Request) -> Response uses { RateLimiter }",
+      "prompt": "Apply `Web.Limit.rate_limit_middleware` keyed by header `x-client` (default `anon`) around a handler returning 200 plain text `pong`.",
+      "brief_apis": [
+        "Web.Limit.RateLimiter",
+        "Web.Limit.rate_limit_middleware",
+        "Web.header_or",
+        "Web.text"
+      ],
+      "public_test_baseline": "import Lib\nimport Std.Clock.{TestClock}\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Instant\nimport Std.State\nimport Web.Limit\nimport Web.Limit.{RateLimiter, StateRateLimiter}\n\nfn subject(req: Request) -> Response uses { RateLimiter } {\n  Lib.limited_ping(req)\n}\n\n@test\nfn allows_then_limits() {\n  start = Instant.from_unix_milliseconds(Int64.from_int(0))\n  ((r1, r2), _) = State.run(start, || with TestClock {\n    (out, _) = State.run(Limit.empty_store(), || with StateRateLimiter(window_seconds: 10, max_requests: 1) {\n      (subject(Request.new(Get, \"/ping\")), subject(Request.new(Get, \"/ping\")))\n    })\n    out\n  })\n  assert r1.status == 200 && r1.body == \"pong\"\n  assert r2.status == 429\n}\n",
+      "public_test_enhanced": "import Lib\nimport Std.Clock.{TestClock}\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Instant\nimport Std.State\nimport Web.Limit\nimport Web.Limit.{RateLimiter, StateRateLimiter}\n\nfn subject(req: Request) -> Response uses { RateLimiter } {\n  Lib.limited_ping(req)\n}\n\n@test\nfn allows_then_limits() {\n  start = Instant.from_unix_milliseconds(Int64.from_int(0))\n  ((r1, r2), _) = State.run(start, || with TestClock {\n    (out, _) = State.run(Limit.empty_store(), || with StateRateLimiter(window_seconds: 10, max_requests: 1) {\n      (subject(Request.new(Get, \"/ping\")), subject(Request.new(Get, \"/ping\")))\n    })\n    out\n  })\n  assert r1.status == 200 && r1.body == \"pong\"\n  assert r2.status == 429\n}\n",
+      "hidden_test": "import Lib\nimport Std.Clock.{Clock, TestClock}\nimport Std.Http.Request.{Get, Request}\nimport Std.Http.Response.{Response}\nimport Std.Instant\nimport Std.State\nimport Web.Limit\nimport Web.Limit.{RateLimiter, StateRateLimiter}\n\nfn subject(req: Request) -> Response uses { RateLimiter } {\n  Lib.limited_ping(req)\n}\n\n@test\nfn isolates_clients_and_resets() {\n  start = Instant.from_unix_milliseconds(Int64.from_int(0))\n  ((a1, b1, a2, a3, anon1, anon2, a_after), _) = State.run(start, || with TestClock {\n    (out, _) = State.run(Limit.empty_store(), || with StateRateLimiter(window_seconds: 5, max_requests: 1) {\n      ra = Request.new(Get, \"/ping\") |> Request.add_header(\"x-client\", \"a\")\n      rb = Request.new(Get, \"/ping\") |> Request.add_header(\"x-client\", \"b\")\n      rn = Request.new(Get, \"/ping\")\n      x1 = subject(ra)\n      y1 = subject(rb)\n      x2 = subject(ra)\n      clock <- Clock\n      clock.sleep(5000)\n      x3 = subject(ra)\n      n1 = subject(rn)\n      n2 = subject(rn)\n      ra_ok = subject(Request.new(Get, \"/ping\") |> Request.add_header(\"x-client\", \"anon\"))\n      (x1, y1, x2, x3, n1, n2, ra_ok)\n    })\n    out\n  })\n  assert a1.status == 200 && b1.status == 200 && a2.status == 429 && a3.status == 200\n  assert anon1.status == 200 && anon2.status == 429 && a_after.status == 429\n}\n",
+      "reference_solution": "import Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\nimport Web\nimport Web.Limit\nimport Web.Limit.{RateLimiter}\n\npub fn limited_ping(req: Request) -> Response uses { RateLimiter } {\n  Limit.rate_limit_middleware(\n    |r| Web.header_or(r, \"x-client\", \"anon\"),\n    req,\n    |_| Web.text(200, \"pong\"),\n  )\n}\n"
+    },
+    {
+      "id": "jsonl_ingest_summary",
+      "title": "Decode JSON Lines integers and return count and sum",
+      "signature": "pub type Summary(count: Int, total: Int) derive Eq, Encode, Decode\npub fn ingest_numbers(req: Request) -> Response",
+      "prompt": "Decode the JSON Lines request body as `List[Int]` using `Web.read_jsonl`, return 200 JSON `Summary(count, total)`, and propagate 400 (syntax) / 422 (decode) Problem responses via `Web.catch_http_errors`.",
+      "brief_apis": [
+        "Web.read_jsonl",
+        "Web.catch_http_errors",
+        "Web.json"
+      ],
+      "public_test_baseline": "import Lib\nimport Lib.{Summary}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.ingest_numbers(req)\n}\n\n@test\nfn sums_jsonl_numbers() {\n  r = subject(TestClient.post_jsonl(\"/sum\", [1, 2, 3]))\n  assert r.status == 200\n  s: Summary = TestClient.decode_json(r)\n  assert s == Summary(count: 3, total: 6)\n}\n",
+      "public_test_enhanced": "import Lib\nimport Lib.{Summary}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.ingest_numbers(req)\n}\n\n@test\nfn sums_jsonl_numbers() {\n  r = subject(TestClient.post_jsonl(\"/sum\", [1, 2, 3]))\n  assert r.status == 200\n  s: Summary = TestClient.decode_json(r)\n  assert s == Summary(count: 3, total: 6)\n}\n",
+      "hidden_test": "import Lib\nimport Lib.{Summary}\nimport Std.Http.Request.{Post, Request}\nimport Std.Http.Response.{Response}\nimport Web.TestClient\n\nfn subject(req: Request) -> Response {\n  Lib.ingest_numbers(req)\n}\n\n@test\nfn empty_syntax_and_decode_errors() {\n  empty = subject(Request(method: Post, url: \"/sum\", headers: [], body: \"\"))\n  s: Summary = TestClient.decode_json(empty)\n  assert s == Summary(count: 0, total: 0)\n  assert subject(Request(method: Post, url: \"/sum\", headers: [], body: \"1\\n{\\n\")).status == 400\n  assert subject(Request(method: Post, url: \"/sum\", headers: [], body: \"1\\n\\\"x\\\"\\n\")).status == 422\n}\n",
+      "reference_solution": "import Std.Dynamic.{Decode, Encode}\nimport Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\nimport Web\n\npub type Summary(count: Int, total: Int) derive Eq, Encode, Decode\n\npub fn ingest_numbers(req: Request) -> Response {\n  Web.catch_http_errors(|| {\n    nums: List[Int] = Web.read_jsonl(req)\n    total = List.fold(nums, 0, |acc, x| acc + x)\n    Web.json(200, Summary(count: List.length(nums), total:))\n  })\n}\n"
+    }
+  ]
+}

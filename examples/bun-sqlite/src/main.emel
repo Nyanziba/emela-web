@@ -1,0 +1,154 @@
+import Sql
+import Sql.{Sql, SqlError}
+import Bun.Sqlite.{BunSqlite}
+import Std.Dynamic.{Decode, DecodeErrors, Encode, Text}
+import Std.Dynamic.Number
+import Std.Http
+import Std.Http.Request.{Delete, Get, Post, Request}
+import Std.Http.Response.{Response}
+import Std.Map.{Map}
+import Std.Platform.{Platform}
+import Web
+import Web.Page
+import Web.Router
+
+## A persisted task row in SQLite.
+pub type TaskRow(id: Int, title: String) derive Eq, Encode, Decode
+
+## Payload for creating a task.
+pub type CreateTask(title: String) derive Encode, Decode
+
+## Response returned after importing JSON Lines tasks.
+pub type ImportResult(imported: Int) derive Eq, Encode, Decode
+
+type CountRow(total: Int) derive Decode
+
+fn specs() -> List[Router.MatchSpec] {
+  [
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/health")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks")),
+    Router.MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks")),
+    Router.MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks/import")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks/:id")),
+    Router.MatchSpec(method: Delete, pattern: Router.parse_pattern("/tasks/:id")),
+  ]
+}
+
+fn ensure_schema() -> () fails SqlError uses { Sql } {
+  Sql.execute(
+    "create table if not exists tasks (id integer primary key autoincrement, title text not null)",
+    [],
+  )
+  ()
+}
+
+## Route an HTTP request against the ambient `Sql` effect.
+pub fn route(req: Request) -> Response uses { Sql } {
+  Router.with_path(req, |path| handle_route(req, path))
+}
+
+fn handle_route(req: Request, path: List[String]) -> Response uses { Sql } {
+  run_sql(|| {
+    ensure_schema()
+    Router.resolve(specs(), req.method, path) match {
+      Router.Matched(0, _) -> Web.json(200, "ok")
+      Router.Matched(1, _) -> list_tasks(req)
+      Router.Matched(2, _) -> create_task(req)
+      Router.Matched(3, _) -> import_tasks(req)
+      Router.Matched(4, params) -> get_task(params)
+      Router.Matched(5, params) -> delete_task(params)
+      Router.Matched(_, _) -> Web.problem(500, "router_error", "Internal Server Error", "Bad route")
+      Router.MethodNotAllowed(allowed) -> Web.method_not_allowed(allowed)
+      Router.NotFound      -> Web.problem(404, "not_found", "Not Found", "No matching route")
+    }
+  })
+}
+
+fn run_sql(
+  body: fn() -> Response fails Web.HttpError | SqlError | DecodeErrors uses { Sql },
+) -> Response uses { Sql } {
+  body() escape {
+    Web.HttpError(status:, code:, title:, detail:, fields:) -> {
+      Web.problem_with_fields(status, code, title, detail, fields)
+    }
+    SqlError(..)     -> Web.problem(500, "db_error", "Database Error", "Database operation failed")
+    DecodeErrors(..) -> Web.problem(500, "db_decode", "Database Error", "Row decode failed")
+  }
+}
+
+fn list_tasks(req: Request) -> Response fails Web.HttpError | SqlError | DecodeErrors uses { Sql } {
+  page = Web.query_int(req, "page", 1)
+  limit = Web.query_int(req, "limit", 10)
+  count_row = Sql.first("select count(*) as total from tasks", [])
+  total = count_row match {
+    Some(CountRow(total: n)) -> n
+    None                     -> 0
+  }
+  meta = Page.page_bounds(total, page, limit) escape {
+    Page.InvalidPage(..) -> fail Web.bad_request("invalid_page", "page and limit must be >= 1")
+  }
+  rows: List[TaskRow] = Sql.all(
+    "select id as id, title as title from tasks order by id limit ? offset ?",
+    [Dynamic.Number(Number.from_int(meta.limit)), Dynamic.Number(Number.from_int(meta.from))],
+  )
+  Web.json(200, Page.PageResult(items: rows, meta:))
+}
+
+fn create_task(req: Request) -> Response
+  fails Web.HttpError | SqlError | DecodeErrors
+  uses { Sql } {
+  body: CreateTask = Web.read_json(req)
+  created: Option[TaskRow] = Sql.first(
+    "insert into tasks (title) values (?) returning id as id, title as title",
+    [Text(body.title)],
+  )
+  created match {
+    Some(row) -> Web.json(201, row)
+    None      -> Web.problem(500, "db_error", "Database Error", "Insert returned no row")
+  }
+}
+
+fn import_tasks(req: Request) -> Response fails Web.HttpError | SqlError uses { Sql } {
+  rows: List[CreateTask] = Web.read_jsonl(req)
+  stmts = List.map(
+    rows,
+    |r| Sql.Statement(text: "insert into tasks (title) values (?)", params: [Text(r.title)]),
+  )
+  sql <- Sql
+  sql.batch(stmts)
+  Web.json(201, ImportResult(imported: List.length(rows)))
+}
+
+fn get_task(params: Map[String, String]) -> Response
+  fails Web.HttpError | SqlError | DecodeErrors
+  uses { Sql } {
+  id = Router.param_int(params, "id")
+  found: Option[TaskRow] = Sql.first(
+    "select id as id, title as title from tasks where id = ?",
+    [Dynamic.Number(Number.from_int(id))],
+  )
+  found match {
+    Some(row) -> Web.json(200, row)
+    None      -> fail Web.not_found("task_not_found", "Task #{id} not found")
+  }
+}
+
+fn delete_task(params: Map[String, String]) -> Response
+  fails Web.HttpError | SqlError
+  uses { Sql } {
+  id = Router.param_int(params, "id")
+  changed = Sql.execute("delete from tasks where id = ?", [Dynamic.Number(Number.from_int(id))])
+  if changed == 0 {
+    fail Web.not_found("task_not_found", "Task #{id} not found")
+  } else {
+    Web.no_content(204)
+  }
+}
+
+## HTTP service entry point for Bun (`EMELA_JS_HOST=bun emela run`).
+@entry(Http.serve)
+pub fn app(req: Request) -> Response {
+  with Platform, BunSqlite(path: "tasks.db") {
+    route(req)
+  }
+}

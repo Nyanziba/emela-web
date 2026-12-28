@@ -1,0 +1,110 @@
+import Lib
+import Router.{Literal, MatchSpec, Matched, MethodNotAllowed, NotFound, Param, UnsafePath}
+import Std.Http.Request.{Delete, Get, Patch, Post, Put, Request}
+import Std.Http.Response.{Response}
+import Std.Map
+
+@test
+fn normalize_drops_empty_and_rejects_traversal() {
+  assert Router.normalize_segments(["", "api", "", "tasks", ""]) == ["api", "tasks"]
+  assert Router.normalize_segments([]) == []
+  assert (Some(Router.normalize_segments(["api", ".", "x"])) escape { UnsafePath(s) -> None })
+    == None
+  assert (Some(Router.normalize_segments(["api", "..", "x"])) escape { UnsafePath(s) -> None })
+    == None
+  assert (Some(Router.normalize_segments(["api", "../secret"])) escape { UnsafePath(_) -> None })
+    == None
+  assert (Some(Router.normalize_segments(["api", "..\\secret"])) escape { UnsafePath(_) -> None })
+    == None
+}
+
+@test
+fn parse_path_strips_query_and_fragment() {
+  assert Router.parse_path("/api//tasks/42?page=2#top") == ["api", "tasks", "42"]
+  assert (Some(Router.parse_path("/api/../secret?x=1")) escape { UnsafePath(_) -> None }) == None
+}
+
+@test
+fn parse_and_match_pattern_captures_params() {
+  pat = Router.parse_pattern("/tasks/:id/items/:item_id")
+  assert pat == [Literal("tasks"), Param("id"), Literal("items"), Param("item_id")]
+  params = Router.match_pattern(pat, ["tasks", "7", "items", "abc"])
+  assert params == Some(Map.from_list([("id", "7"), ("item_id", "abc")]))
+  assert Router.match_pattern(pat, ["tasks", "7"]) == None
+}
+
+@test
+fn resolve_first_match_405_and_404() {
+  specs = [
+    MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks")),
+    MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks")),
+    MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks")),
+    MatchSpec(method: Delete, pattern: Router.parse_pattern("/tasks/:id")),
+    MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks/:id")),
+    MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks/special")),
+  ]
+  # First match wins (index 4 matches /tasks/special before index 5)
+  assert Router.resolve(specs, Get, ["tasks", "special"])
+    == Matched(4, Map.from_list([("id", "special")]))
+  # 405 returns canonical deduplicated methods: GET, POST
+  assert Router.resolve(specs, Put, ["tasks"]) == MethodNotAllowed([Get, Post])
+  assert Router.resolve(specs, Patch, ["tasks", "12"]) == MethodNotAllowed([Get, Delete])
+  assert Router.resolve(specs, Get, ["unknown"]) == NotFound
+}
+
+@test
+fn mount_and_dispatch_with_middleware() {
+  api_routes = Router.mount(
+    "/api/v1",
+    [
+      Router.get("/tasks", |_, _| Lib.text(200, "list")),
+      Router.post("/tasks", |_, _| Lib.text(201, "created")),
+      Router.get("/tasks/:id", |_, params| {
+        Lib.catch_http_errors(|| {
+          id = Router.param_int(params, "id")
+          Lib.text(200, "task:#{id}")
+        })
+      }),
+    ],
+  )
+  mw_tag = |tag: String| {
+    |req: Request, next: fn(Request) -> Response| {
+      res = next(req)
+      prev = Option.or(Response.header(res, "x-tag"), "")
+      res |> Lib.with_header("x-tag", "#{prev}#{tag}")
+    }
+  }
+  app = Router.use_all([mw_tag("a"), mw_tag("b")], |req| Router.dispatch(api_routes, req))
+
+  res_ok = app(Request.new(Get, "/api/v1/tasks/42"))
+  assert res_ok.status == 200
+  assert res_ok.body == "task:42"
+  assert Response.header_values(res_ok, "x-tag") == ["b", "ba"]
+
+  res_frag = app(Request.new(Get, "/api/v1/tasks/42#top"))
+  assert res_frag.status == 200 && res_frag.body == "task:42"
+  res_with_path = Router.with_path(
+    Request.new(Get, "/api/v1/tasks/42#top"),
+    |segs| Lib.text(200, String.join(segs, "/")),
+  )
+  assert res_with_path.body == "api/v1/tasks/42"
+
+  res_bad_id = app(Request.new(Get, "/api/v1/tasks/notanint"))
+  assert res_bad_id.status == 400
+
+  res_405 = app(Request.new(Delete, "/api/v1/tasks"))
+  assert res_405.status == 405
+  assert Response.header(res_405, "allow") == Some("GET, POST")
+
+  res_404 = app(Request.new(Get, "/other"))
+  assert res_404.status == 404
+
+  res_unsafe = app(Request.new(Get, "/api/v1/../etc"))
+  assert res_unsafe.status == 400
+  assert app(Request.new(Get, "/api/v1/..%2Fsecret")).status == 400
+  assert app(Request.new(Get, "/api/v1/..%5Csecret")).status == 400
+
+  literal_mount = Router.mount("/:tenant", [Router.get("/ping", |_, _| Lib.text(200, "ok"))])
+  assert Router.dispatch(literal_mount, Request.new(Get, "/:tenant/ping")).status == 200
+  assert Router.dispatch(literal_mount, Request.new(Get, "/acme/ping")).status == 404
+}

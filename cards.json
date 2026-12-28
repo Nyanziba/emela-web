@@ -1,0 +1,453 @@
+{
+  "Web.text": {
+    "tags": ["response", "text", "plain", "応答", "テキスト"],
+    "note": "Build a plain-text UTF-8 Response.",
+    "example": "Web.text(200, \"ok\")"
+  },
+  "Web.json": {
+    "tags": ["response", "json", "encode", "応答"],
+    "note": "Build an application/json Response from any Encode value.",
+    "example": "Web.json(200, \"ok\")"
+  },
+  "Web.jsonl": {
+    "tags": ["response", "jsonl", "ndjson", "応答"],
+    "note": "Build an application/x-ndjson Response via Data.JsonLines.encode.",
+    "example": "Web.jsonl(200, [1, 2, 3])"
+  },
+  "Web.no_content": {
+    "tags": ["response", "204", "empty", "空応答"],
+    "note": "Build an empty Response (typically 204).",
+    "example": "Web.no_content(204)"
+  },
+  "Web.with_header": {
+    "tags": ["response", "header", "ヘッダ"],
+    "note": "Append a header to a Response.",
+    "example": "Web.with_header(Web.no_content(204), \"x-ok\", \"1\")"
+  },
+  "Web.set_header": {
+    "tags": ["response", "header", "replace", "ヘッダ", "上書き"],
+    "note": "Replace any existing header matching name (case-insensitive) with a single value.",
+    "example": "Web.set_header(Web.no_content(204), \"x-ok\", \"1\")"
+  },
+  "Web.problem": {
+    "tags": ["error", "problem", "rfc9457", "エラー応答"],
+    "note": "Build an RFC 9457 application/problem+json Response (encodes type_uri as \"type\").",
+    "example": "Web.problem(404, \"not_found\", \"Not Found\", \"Missing\")"
+  },
+  "Web.problem_with_fields": {
+    "tags": ["error", "problem", "validation", "rfc9457", "バリデーション"],
+    "note": "Build an RFC 9457 Problem response carrying FieldError details.",
+    "example": "Web.problem_with_fields(422, \"validation_error\", \"Unprocessable Entity\", \"Bad body\", [])"
+  },
+  "Web.from_http_error": {
+    "tags": ["error", "problem", "変換"],
+    "note": "Convert an HttpError into a Problem Details Response.",
+    "example": "Web.from_http_error(Web.bad_request(\"bad\", \"oops\"))"
+  },
+  "Web.bad_request": {
+    "tags": ["error", "400", "エラー"],
+    "note": "Construct a 400 Bad Request HttpError.",
+    "example": "Web.bad_request(\"invalid\", \"bad input\")"
+  },
+  "Web.unauthorized": {
+    "tags": ["error", "401", "auth", "認証"],
+    "note": "Construct a 401 Unauthorized HttpError.",
+    "example": "Web.unauthorized(\"missing_token\", \"missing bearer\")"
+  },
+  "Web.forbidden": {
+    "tags": ["error", "403", "authz", "認可"],
+    "note": "Construct a 403 Forbidden HttpError.",
+    "example": "Web.forbidden(\"forbidden\", \"missing role\")"
+  },
+  "Web.not_found": {
+    "tags": ["error", "404", "未発見"],
+    "note": "Construct a 404 Not Found HttpError.",
+    "example": "Web.not_found(\"not_found\", \"item missing\")"
+  },
+  "Web.conflict": {
+    "tags": ["error", "409", "競合"],
+    "note": "Construct a 409 Conflict HttpError.",
+    "example": "Web.conflict(\"duplicate\", \"already exists\")"
+  },
+  "Web.unprocessable": {
+    "tags": ["error", "422", "validation", "バリデーション"],
+    "note": "Construct a 422 Unprocessable Entity HttpError with FieldError list.",
+    "example": "Web.unprocessable(\"validation_error\", \"invalid\", [])"
+  },
+  "Web.method_not_allowed": {
+    "tags": ["error", "405", "allow", "メソッド"],
+    "note": "Build a 405 Problem response with canonical deduplicated Allow header.",
+    "example": "Web.method_not_allowed([Post, Get, Post])"
+  },
+  "Web.too_many_requests": {
+    "tags": ["error", "429", "ratelimit", "レート制限"],
+    "note": "Build a 429 Problem response with retry-after header.",
+    "example": "Web.too_many_requests(10)"
+  },
+  "Web.catch_http_errors": {
+    "tags": ["error", "escape", "middleware", "エラー処理"],
+    "note": "Run a handler body failing only HttpError and convert errors into Problem responses.",
+    "example": "Web.catch_http_errors(|| Web.text(200, \"ok\"))"
+  },
+  "Web.format_path": {
+    "tags": ["dynamic", "path", "decode", "エラーパス"],
+    "note": "Format a List[Segment] decode error path such as items[1].name.",
+    "example": "Web.format_path([])"
+  },
+  "Web.read_json": {
+    "tags": ["request", "json", "decode", "リクエスト", "JSON"],
+    "note": "Decode JSON request body via Json.decode_all; syntax -> 400, schema -> 422 Problem.",
+    "call": "item: MyType = Web.read_json(req)  # omit [A]; infer type from binding or return type",
+    "example": "n: Int = Web.read_json(Request(method: Post, url: \"/\", headers: [], body: \"42\"))",
+    "failure": [
+      "n: Int = Web.read_json(Request(method: Post, url: \"/\", headers: [], body: \"{\"))",
+      "HttpError(status: 400, ..)"
+    ]
+  },
+  "Web.read_jsonl": {
+    "tags": ["request", "jsonl", "ndjson", "decode", "バッチ"],
+    "note": "Decode JSON Lines request body via Data.JsonLines.decode; syntax -> 400, line decode -> 422.",
+    "call": "rows: List[MyType] = Web.read_jsonl(req)  # omit [A]; infer type from binding or return type",
+    "example": "ns: List[Int] = Web.read_jsonl(Request(method: Post, url: \"/\", headers: [], body: \"1\\n2\\n\"))",
+    "failure": [
+      "ns: List[Int] = Web.read_jsonl(Request(method: Post, url: \"/\", headers: [], body: \"1\\n{\\n\"))",
+      "HttpError(status: 400, ..)"
+    ]
+  },
+  "Web.query_param": {
+    "tags": ["request", "query", "クエリ"],
+    "note": "Return the first matching query parameter value, if present.",
+    "example": "Web.query_param(Request.new(Get, \"/items?page=2\"), \"page\")"
+  },
+  "Web.require_query": {
+    "tags": ["request", "query", "必須", "クエリ"],
+    "note": "Return the first matching query parameter value or fail 400.",
+    "example": "Web.require_query(Request.new(Get, \"/items?q=hi\"), \"q\")"
+  },
+  "Web.query_int": {
+    "tags": ["request", "query", "int", "クエリ", "整数"],
+    "note": "Parse an optional integer query parameter, returning default if absent or failing 400 if invalid.",
+    "example": "Web.query_int(Request.new(Get, \"/items?page=2\"), \"page\", 1)",
+    "failure": [
+      "Web.query_int(Request.new(Get, \"/items?page=abc\"), \"page\", 1)",
+      "HttpError(status: 400, ..)"
+    ]
+  },
+  "Web.header_or": {
+    "tags": ["request", "header", "ヘッダ"],
+    "note": "Return a case-insensitive header value or a default string.",
+    "example": "Web.header_or(Request.new(Get, \"/\"), \"x-client\", \"anon\")"
+  },
+  "Web.format_method": {
+    "tags": ["http", "method", "メソッド"],
+    "note": "Format an HTTP Method enum as uppercase text.",
+    "example": "Web.format_method(Get)"
+  },
+  "Web.format_allow": {
+    "tags": ["http", "allow", "405", "メソッド"],
+    "note": "Format HTTP methods in canonical deduplicated order (GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS).",
+    "example": "Web.format_allow([Post, Get, Post])"
+  },
+  "Web.cors_default": {
+    "tags": ["cors", "config", "設定"],
+    "note": "Default CORS policy allowing origin * and content-type/authorization headers.",
+    "example": "Web.cors_default()"
+  },
+  "Web.apply_cors": {
+    "tags": ["cors", "middleware", "preflight", "options"],
+    "note": "Set CORS headers without duplication; return 204 only for preflight OPTIONS with Origin and Access-Control-Request-Method.",
+    "example": "Web.apply_cors(Web.cors_default(), Request.new(Get, \"/\"), |_| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.normalize_segments": {
+    "tags": ["router", "path", "traversal", "正規化", "パス"],
+    "note": "Drop empty segments and reject '.', '..', '/', or '\\' with UnsafePath.",
+    "example": "Router.normalize_segments([\"\", \"api\", \"tasks\", \"\"])",
+    "failure": [
+      "Router.normalize_segments([\"api\", \"..\", \"etc\"])",
+      "UnsafePath(segment: \"..\")"
+    ],
+    "proofs": [
+      "normalize_rejects_dot",
+      "normalize_rejects_dotdot",
+      "normalize_rejects_traversal",
+      "normalize_first_unsafe",
+      "normalize_drops_empty",
+      "normalize_clean",
+      "normalize_idempotent",
+      "normalize_append"
+    ],
+    "sections": ["api.list", "api.string"],
+    "scope": "Drops empty segments and rejects '.', '..', '/', or '\\' with first-unsafe error semantics; proven idempotent and append-homomorphic on decoded List String segments (does not cover filesystem symlinks or reverse-proxy pre-normalization)."
+  },
+  "Web.Router.parse_path": {
+    "tags": ["router", "path", "parse", "パス"],
+    "note": "Strip query/fragment, split on '/', and normalize segments safely.",
+    "example": "Router.parse_path(\"/api/tasks/1?page=2#top\")",
+    "failure": [
+      "Router.parse_path(\"/api/../secret\")",
+      "UnsafePath(segment: \"..\")"
+    ]
+  },
+  "Web.Router.parse_pattern": {
+    "tags": ["router", "pattern", "template", "ルート"],
+    "note": "Parse a route template like /tasks/:id into Literal and Param segments.",
+    "example": "Router.parse_pattern(\"/tasks/:id\")"
+  },
+  "Web.Router.match_pattern": {
+    "tags": ["router", "match", "param", "ルート"],
+    "note": "Match a parsed pattern against normalized segments, returning captured params.",
+    "example": "Router.match_pattern(Router.parse_pattern(\"/tasks/:id\"), [\"tasks\", \"7\"])"
+  },
+  "Web.Router.resolve": {
+    "tags": ["router", "resolve", "405", "404", "ルーティング"],
+    "note": "Deterministic first-match route resolution; returns MethodNotAllowed with canonical Allow list or NotFound.",
+    "example": "Router.resolve([MatchSpec(method: Get, pattern: Router.parse_pattern(\"/health\"))], Get, [\"health\"])",
+    "proofs": [
+      "match_pattern_length",
+      "match_pattern_literal_sound",
+      "match_pattern_isSome_iff",
+      "match_pattern_param_captured",
+      "match_pattern_param_keys",
+      "match_pattern_mount_prefix",
+      "resolve_matched_spec",
+      "resolve_first_match",
+      "resolve_not_found_iff",
+      "resolve_method_not_allowed_iff",
+      "resolve_method_not_allowed_canonical",
+      "resolve_matched_iff",
+      "resolve_mount_prefix"
+    ],
+    "sections": ["api.list", "api.std.map", "api.string"],
+    "scope": "Sound and complete pattern matching (isSome iff), param key soundness, first-match precedence, canonical deduplicated 405 Allow ordering, 404 iff, and literal mount-prefix invariance (assuming specs.length <= Int max)."
+  },
+  "Web.Router.route": {
+    "tags": ["router", "route", "ルート"],
+    "note": "Construct a pure Route for a specific Method and pattern template.",
+    "example": "Router.route(Get, \"/health\", |_, _| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.get": {
+    "tags": ["router", "get", "ルート"],
+    "note": "Construct a pure GET Route.",
+    "example": "Router.get(\"/health\", |_, _| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.post": {
+    "tags": ["router", "post", "ルート"],
+    "note": "Construct a pure POST Route.",
+    "example": "Router.post(\"/tasks\", |_, _| Web.text(201, \"ok\"))"
+  },
+  "Web.Router.put": {
+    "tags": ["router", "put", "ルート"],
+    "note": "Construct a pure PUT Route.",
+    "example": "Router.put(\"/tasks/:id\", |_, _| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.patch": {
+    "tags": ["router", "patch", "ルート"],
+    "note": "Construct a pure PATCH Route.",
+    "example": "Router.patch(\"/tasks/:id\", |_, _| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.delete": {
+    "tags": ["router", "delete", "ルート"],
+    "note": "Construct a pure DELETE Route.",
+    "example": "Router.delete(\"/tasks/:id\", |_, _| Web.no_content(204))"
+  },
+  "Web.Router.mount": {
+    "tags": ["router", "mount", "prefix", "マウント"],
+    "note": "Prefix every route in a list with literal path segments (does not parse :param).",
+    "example": "Router.mount(\"/api\", [Router.get(\"/health\", |_, _| Web.text(200, \"ok\"))])"
+  },
+  "Web.Router.dispatch": {
+    "tags": ["router", "dispatch", "405", "404", "ルーティング"],
+    "note": "Dispatch a Request across pure Routes with traversal rejection, 405 Allow, and 404.",
+    "example": "Router.dispatch([Router.get(\"/health\", |_, _| Web.text(200, \"ok\"))], Request.new(Get, \"/health\"))"
+  },
+  "Web.Router.with_path": {
+    "tags": ["router", "path", "traversal", "effect", "パス検査"],
+    "note": "Normalize request path segments for effectful handlers; returns 400 Problem on '.' or '..'.",
+    "example": "Router.with_path(Request.new(Get, \"/tasks\"), |_| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.param": {
+    "tags": ["router", "param", "パスパラメータ"],
+    "note": "Read a required string path parameter or fail with 400 HttpError.",
+    "example": "Router.param(Map.from_list([(\"id\", \"abc\")]), \"id\")"
+  },
+  "Web.Router.param_int": {
+    "tags": ["router", "param", "int", "パスパラメータ"],
+    "note": "Read a required Int path parameter or fail with 400 HttpError.",
+    "example": "Router.param_int(Map.from_list([(\"id\", \"42\")]), \"id\")"
+  },
+  "Web.Router.wrap": {
+    "tags": ["router", "middleware", "ミドルウェア"],
+    "note": "Wrap a pure handler with one middleware function.",
+    "example": "Router.wrap(|r, n| n(r), |r| Web.text(200, \"ok\"))"
+  },
+  "Web.Router.use_all": {
+    "tags": ["router", "middleware", "compose", "ミドルウェア"],
+    "note": "Compose pure middlewares in outer-to-inner order.",
+    "example": "Router.use_all([], |_| Web.text(200, \"ok\"))"
+  },
+  "Web.Page.page_bounds": {
+    "tags": ["page", "pagination", "bounds", "overflow", "ページネーション"],
+    "note": "Compute overflow-safe 1-based page metadata and half-open [from, to) slice bounds up to Int max.",
+    "example": "Page.page_bounds(25, 2, 10)",
+    "failure": [
+      "Page.page_bounds(10, 0, 10)",
+      "InvalidPage(page: 0, limit: 10, total: 10)"
+    ],
+    "proofs": [
+      "page_bounds_invalid",
+      "page_bounds_valid_ok",
+      "page_bounds_range",
+      "page_bounds_total_pages_zero",
+      "page_bounds_total_pages_ceil",
+      "page_bounds_in_range",
+      "page_bounds_past_end",
+      "page_bounds_nav_flags",
+      "page_bounds_i32_no_overflow",
+      "unsafe_offset_overflow"
+    ],
+    "sections": ["target.number"],
+    "scope": "Validates total >= 0, page >= 1, limit >= 1; proves exact in-range slice [from, to) and past-end [total, total), ceiling total_pages, navigation flags, and signed 32-bit Int overflow safety for all outputs and intermediates up to 2147483647."
+  },
+  "Web.Page.slice_array": {
+    "tags": ["page", "pagination", "array", "ページネーション"],
+    "note": "Slice an Array using overflow-safe page_bounds and Data.slice_exact.",
+    "example": "Page.slice_array(Array.from_list([1, 2, 3]), 1, 2)"
+  },
+  "Web.Page.slice_list": {
+    "tags": ["page", "pagination", "list", "ページネーション"],
+    "note": "Slice a List using overflow-safe page_bounds.",
+    "example": "Page.slice_list([1, 2, 3], 2, 2)"
+  },
+  "Web.Page.batch_ranges": {
+    "tags": ["page", "batch", "chunk", "ranges", "バッチ"],
+    "note": "Partition [0, total) into chunk ranges via Data.chunk_ranges.",
+    "example": "Page.batch_ranges(17, 5)"
+  },
+  "Web.Limit.empty_store": {
+    "tags": ["limit", "ratelimit", "state", "store", "レート制限"],
+    "note": "Create an empty RateLimitStore (Int64 origin + window map) for StateRateLimiter.",
+    "example": "Limit.empty_store()"
+  },
+  "Web.Limit.check_window": {
+    "tags": ["limit", "ratelimit", "window", "overflow", "レート制限"],
+    "note": "Overflow-safe fixed-window rate-limit step; resets on negative state, clock rollback, or elapsed >= window.",
+    "example": "Limit.check_window(WindowState(window_start: -1, count: 0), 100, 10, 2)",
+    "failure": [
+      "Limit.check_window(WindowState(window_start: 0, count: 0), 0, 0, 2)",
+      "InvalidLimit(window: 0, max_requests: 2)"
+    ],
+    "proofs": [
+      "check_window_invalid",
+      "check_window_reset_negative_or_rollback",
+      "check_window_reset_elapsed",
+      "check_window_active_allow",
+      "check_window_active_deny",
+      "check_window_bounds",
+      "check_window_i32_no_overflow",
+      "unsafe_window_end_overflow"
+    ],
+    "sections": ["target.number"],
+    "scope": "Validates window_size > 0 and max_requests > 0, resets on negative state / clock rollback / elapsed >= window_size, enforces remaining/retry_after bounds, and proves signed 32-bit Int overflow safety including elapsed for non-negative inputs."
+  },
+  "Web.Limit.rate_limit_middleware": {
+    "tags": ["limit", "ratelimit", "middleware", "429", "レート制限"],
+    "note": "Enforce ambient RateLimiter effect per request key; adds x-ratelimit-remaining or returns 429.",
+    "example": "Limit.rate_limit_middleware(|_| \"k\", req, |_| Web.text(200, \"ok\"))"
+  },
+  "Web.Limit.with_concurrency_limit": {
+    "tags": ["limit", "semaphore", "concurrency", "同時実行制限"],
+    "note": "Execute body while waiting for and holding a Semaphore permit.",
+    "example": "Limit.with_concurrency_limit(sem, || Web.text(200, \"ok\"))"
+  },
+  "Web.Limit.try_concurrency_limit": {
+    "tags": ["limit", "semaphore", "503", "同時実行制限"],
+    "note": "Execute body if a Semaphore permit is immediately available, else return 503.",
+    "example": "Limit.try_concurrency_limit(sem, || Web.text(200, \"ok\"))"
+  },
+  "Web.Limit.with_timeout": {
+    "tags": ["limit", "timeout", "504", "タイムアウト"],
+    "note": "Run body with millisecond timeout via Task.timeout; returns 504 on expiry.",
+    "example": "Limit.with_timeout(100, || Web.text(200, \"ok\"))"
+  },
+  "Web.Auth.parse_bearer": {
+    "tags": ["auth", "bearer", "token", "認証"],
+    "note": "Parse case-insensitive 'Bearer <b64token>' (RFC 6750 §2.1), rejecting NBSP, commas, extra whitespace, and non-ASCII.",
+    "example": "Auth.parse_bearer(\"Bearer abc123\")"
+  },
+  "Web.Auth.bearer_token": {
+    "tags": ["auth", "bearer", "request", "認証"],
+    "note": "Extract a Bearer token from a Request's Authorization header.",
+    "example": "Auth.bearer_token(Request.new(Get, \"/\"))"
+  },
+  "Web.Auth.has_role": {
+    "tags": ["auth", "role", "rbac", "認可"],
+    "note": "Return True if a Principal holds the given role.",
+    "example": "Auth.has_role(Principal(subject: \"a\", roles: [\"admin\"]), \"admin\")"
+  },
+  "Web.Auth.authenticate": {
+    "tags": ["auth", "401", "effect", "認証"],
+    "note": "Authenticate Request via ambient Auth effect; fails 401 when token is missing or rejected.",
+    "example": "Auth.authenticate(req)"
+  },
+  "Web.Auth.require_role": {
+    "tags": ["auth", "authz", "role", "403", "認可"],
+    "note": "Authenticate Request and require role; fails 401 or 403.",
+    "example": "Auth.require_role(req, \"admin\")"
+  },
+  "Web.Log.info": {
+    "tags": ["log", "info", "structured", "ログ"],
+    "note": "Emit an info-level structured LogEntry via ambient Logger.",
+    "example": "Log.info(\"started\", Map.empty())"
+  },
+  "Web.Log.warn": {
+    "tags": ["log", "warn", "structured", "ログ"],
+    "note": "Emit a warn-level structured LogEntry via ambient Logger.",
+    "example": "Log.warn(\"slow\", Map.empty())"
+  },
+  "Web.Log.log_error": {
+    "tags": ["log", "error", "structured", "ログ"],
+    "note": "Emit an error-level structured LogEntry via ambient Logger.",
+    "example": "Log.log_error(\"failed\", Map.empty())"
+  },
+  "Web.Log.request_logger": {
+    "tags": ["log", "middleware", "http", "ログ"],
+    "note": "Middleware logging method, path, and status via ambient Logger.",
+    "example": "Log.request_logger(req, |_| Web.text(200, \"ok\"))"
+  },
+  "Web.TestClient.send": {
+    "tags": ["test", "client", "http", "テスト"],
+    "note": "Invoke an in-memory Request -> Response handler directly.",
+    "example": "TestClient.send(|_| Web.text(200, \"ok\"), TestClient.get(\"/\"))"
+  },
+  "Web.TestClient.get": {
+    "tags": ["test", "client", "get", "テスト"],
+    "note": "Construct a GET Request for testing.",
+    "example": "TestClient.get(\"/health\")"
+  },
+  "Web.TestClient.post_json": {
+    "tags": ["test", "client", "post", "json", "テスト"],
+    "note": "Construct a POST Request with encoded JSON body and content-type header.",
+    "example": "TestClient.post_json(\"/items\", [1, 2])"
+  },
+  "Web.TestClient.post_jsonl": {
+    "tags": ["test", "client", "post", "jsonl", "テスト"],
+    "note": "Construct a POST Request with encoded JSON Lines body and content-type header.",
+    "example": "TestClient.post_jsonl(\"/items\", [1, 2])"
+  },
+  "Web.TestClient.with_bearer": {
+    "tags": ["test", "client", "bearer", "auth", "テスト"],
+    "note": "Attach an Authorization: Bearer <token> header to a test Request.",
+    "example": "TestClient.with_bearer(TestClient.get(\"/\"), \"tok\")"
+  },
+  "Web.TestClient.decode_json": {
+    "tags": ["test", "client", "json", "decode", "テスト"],
+    "note": "Decode a JSON Response body into type A using Json.decode_all.",
+    "call": "value: MyType = TestClient.decode_json(res)  # omit [A]; infer type from binding or return type",
+    "example": "n: Int = TestClient.decode_json(Web.json(200, 42))"
+  },
+  "Web.TestClient.decode_problem": {
+    "tags": ["test", "client", "problem", "rfc9457", "テスト"],
+    "note": "Decode an RFC 9457 Problem JSON Response body.",
+    "example": "TestClient.decode_problem(Web.problem(404, \"not_found\", \"Not Found\", \"x\"))"
+  }
+}

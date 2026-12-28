@@ -1,0 +1,117 @@
+import Lib
+import Lib.{FieldError, Problem}
+import Std.Dynamic.{Decode, Encode}
+import Std.Http.Request.{Get, Options, Post, Request}
+import Std.Http.Response.{Response}
+import TestClient
+
+type Item(name: String, count: Int) derive Eq, Encode, Decode
+
+@test
+fn json_and_jsonl_roundtrip() {
+  req = TestClient.post_json("/items", Item(name: "widget", count: 3))
+  decoded = Lib.catch_http_errors(|| {
+    item: Item = Lib.read_json(req)
+    Lib.json(200, item)
+  })
+  assert decoded.status == 200
+  assert Response.header(decoded, "content-type") == Some("application/json; charset=utf-8")
+  got_item: Item = TestClient.decode_json(decoded)
+  assert got_item == Item(name: "widget", count: 3)
+
+  jl_req = TestClient.post_jsonl(
+    "/items/import",
+    [Item(name: "a", count: 1), Item(name: "b", count: 2)],
+  )
+  jl_res = Lib.catch_http_errors(|| {
+    rows: List[Item] = Lib.read_jsonl(jl_req)
+    Lib.jsonl(200, rows)
+  })
+  assert jl_res.status == 200
+  assert Response.header(jl_res, "content-type") == Some("application/x-ndjson; charset=utf-8")
+}
+
+@test
+fn invalid_json_and_schema_errors_map_to_problem() {
+  bad_syntax = Request(method: Post, url: "/items", headers: [], body: "{bad")
+  res_400 = Lib.catch_http_errors(|| {
+    _: Item = Lib.read_json(bad_syntax)
+    Lib.no_content(200)
+  })
+  assert res_400.status == 400
+  assert Response.header(res_400, "content-type") == Some("application/problem+json; charset=utf-8")
+  prob_400: Problem = TestClient.decode_problem(res_400)
+  assert prob_400.code == "invalid_json"
+  assert String.contains(res_400.body, "\"type\":\"urn:emela-web:error:invalid_json\"")
+  assert !String.contains(res_400.body, "\"type_uri\"")
+
+  bad_schema = Request(
+    method: Post,
+    url: "/items",
+    headers: [],
+    body: "{\"name\":42,\"count\":\"x\"}",
+  )
+  res_422 = Lib.catch_http_errors(|| {
+    _: Item = Lib.read_json(bad_schema)
+    Lib.no_content(200)
+  })
+  assert res_422.status == 422
+  prob_422: Problem = TestClient.decode_problem(res_422)
+  assert prob_422.code == "validation_error"
+  assert List.length(prob_422.errors) == 2
+
+  bad_jl = Request(
+    method: Post,
+    url: "/items",
+    headers: [],
+    body: "{\"name\":\"ok\",\"count\":1}\n{\"name\":\"oops\",\"count\":\"bad\"}\n",
+  )
+  res_jl_422 = Lib.catch_http_errors(|| {
+    _: List[Item] = Lib.read_jsonl(bad_jl)
+    Lib.no_content(200)
+  })
+  assert res_jl_422.status == 422
+  prob_jl: Problem = TestClient.decode_problem(res_jl_422)
+  assert prob_jl.errors == [FieldError(path: "line 2.count", expected: "number", actual: "text")]
+}
+
+@test
+fn query_and_cors_helpers() {
+  req = Request.new(Get, "/tasks?page=3&tag=ops")
+  assert Lib.query_param(req, "tag") == Some("ops")
+  assert Lib.query_param(req, "missing") == None
+  res_q = Lib.catch_http_errors(|| {
+    p = Lib.query_int(req, "page", 1)
+    t = Lib.require_query(req, "tag")
+    Lib.text(200, "#{t}:#{p}")
+  })
+  assert res_q.body == "ops:3"
+
+  res_bad_q = Lib.catch_http_errors(|| {
+    _ = Lib.query_int(Request.new(Get, "/tasks?page=abc"), "page", 1)
+    Lib.no_content(200)
+  })
+  assert res_bad_q.status == 400
+
+  cfg = Lib.cors_default()
+  preflight_req = Request.new(Options, "/tasks")
+    |> Request.add_header("origin", "https://example.com")
+    |> Request.add_header("access-control-request-method", "POST")
+  pre = Lib.apply_cors(cfg, preflight_req, |_| Lib.text(500, "nope"))
+  assert pre.status == 204
+  assert Response.header(pre, "access-control-allow-origin") == Some("*")
+
+  plain_opts = Lib.apply_cors(cfg, Request.new(Options, "/tasks"), |_| Lib.text(200, "opts-ok"))
+  assert plain_opts.status == 200
+  assert plain_opts.body == "opts-ok"
+  assert Response.header_values(plain_opts, "access-control-allow-origin") == ["*"]
+
+  ok = Lib.apply_cors(
+    cfg,
+    Request.new(Get, "/tasks"),
+    |_| Lib.text(200, "hi")
+      |> Lib.with_header("access-control-allow-origin", "https://old.example"),
+  )
+  assert ok.status == 200
+  assert Response.header_values(ok, "access-control-allow-origin") == ["*"]
+}

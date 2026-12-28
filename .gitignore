@@ -1,0 +1,9 @@
+target/
+verification/.lake/
+verification/runner/target/
+examples/*/target/
+__pycache__/
+*.pyc
+.DS_Store
+.std-server-state.json
+*.db

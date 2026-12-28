@@ -1,0 +1,65 @@
+import Std.Console.{Console}
+import Std.Dynamic.{Decode, Encode}
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Json
+import Std.Map.{Map}
+import Std.State.{State}
+import Lib
+
+## A structured log record serialized as a single JSON line.
+pub type LogEntry(level: String, message: String, fields: Map[String, String])
+  derive Eq, Show, Encode, Decode
+
+## Structured logging effect.
+pub effect Logger {
+  fn write(entry: LogEntry) -> ()
+}
+
+## Logger handler that emits JSON lines to `Console`.
+pub handler ConsoleLogger: Logger {
+  fn write(entry) {
+    console <- Console
+    console.print_line(Json.encode(entry))
+  }
+}
+
+## Test logger handler appending emitted entries to `State[List[LogEntry]]`.
+pub handler TestLogger: Logger {
+  fn write(entry) {
+    state <- State[List[LogEntry]]
+    state.update(|entries| List.append(entries, [entry]))
+  }
+}
+
+## Write an `info`-level structured log entry.
+pub fn info(message: String, fields: Map[String, String]) -> () uses { Logger } {
+  logger <- Logger
+  logger.write(LogEntry(level: "info", message:, fields:))
+}
+
+## Write a `warn`-level structured log entry.
+pub fn warn(message: String, fields: Map[String, String]) -> () uses { Logger } {
+  logger <- Logger
+  logger.write(LogEntry(level: "warn", message:, fields:))
+}
+
+## Write an `error`-level structured log entry.
+pub fn log_error(message: String, fields: Map[String, String]) -> () uses { Logger } {
+  logger <- Logger
+  logger.write(LogEntry(level: "error", message:, fields:))
+}
+
+## Middleware recording method, path, and status code for each handled request.
+pub fn request_logger(req: Request, next: fn(Request) -> Response) -> Response uses { Logger } {
+  res = next(req)
+  fields = Map.from_list(
+    [
+      ("method", Lib.format_method(req.method)),
+      ("path", Request.path(req)),
+      ("status", Int.to_string(res.status)),
+    ],
+  )
+  info("http_request", fields)
+  res
+}

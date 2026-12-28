@@ -1,0 +1,331 @@
+import Std.Http.Request.{Delete, Get, Head, Method, Options, Patch, Post, Put, Request}
+import Std.Http.Response.{Response}
+import Std.Map.{Map}
+import Lib
+
+## A path contained a disallowed relative traversal segment (`.` or `..`).
+pub error UnsafePath(segment: String) derive Eq, Show
+
+## A single segment in a route pattern.
+pub enum Segment {
+  Literal(String)
+  Param(String)
+} derive Eq, Show
+
+## A pure method and pattern specification suitable for formal verification.
+pub type MatchSpec(method: Method, pattern: List[Segment]) derive Eq, Show
+
+## The deterministic outcome of matching a request against a list of `MatchSpec`s.
+pub enum RouteOutcome {
+  Matched(Int, Map[String, String])
+  MethodNotAllowed(List[Method])
+  NotFound
+} derive Eq, Show
+
+## A typed HTTP route pairing a method, pattern, and pure action.
+## For effectful handlers (e.g. `Sql`, `Auth`, `RateLimiter`), call `resolve` directly and branch on `RouteOutcome`.
+pub type Route(
+  method: Method,
+  pattern: List[Segment],
+  action: fn(Request, Map[String, String]) -> Response,
+)
+
+## Drop empty path segments and reject `.`, `..`, or segments containing `/` or `\`.
+pub fn normalize_segments(raw: List[String]) -> List[String] fails UnsafePath {
+  normalize_loop(raw, [])
+}
+
+fn normalize_loop(raw: List[String], acc: List[String]) -> List[String] fails UnsafePath {
+  raw match {
+    [] -> List.reverse(acc)
+    [seg, ..rest] -> {
+      if seg == "" {
+        normalize_loop(rest, acc)
+      } else {
+        if seg == "." || seg == ".." || String.contains(seg, "/") || String.contains(seg, "\\") {
+          fail UnsafePath(segment: seg)
+        } else {
+          normalize_loop(rest, [seg, ..acc])
+        }
+      }
+    }
+  }
+}
+
+fn strip_after(text: String, sep: String) -> String {
+  String.split(text, sep) match {
+    []         -> ""
+    [head, ..] -> head
+  }
+}
+
+fn request_segments(req: Request) -> List[String] {
+  clean_req = Request(
+    method: req.method,
+    url: strip_after(req.url, "#"),
+    headers: req.headers,
+    body: req.body,
+  )
+  Request.segments(clean_req)
+}
+
+## Strip query/fragment components from an already-decoded path string, split on `/`, and normalize safely.
+## Does not percent-decode; `dispatch` and `with_path` percent-decode via `Request.segments` first.
+pub fn parse_path(raw_path: String) -> List[String] fails UnsafePath {
+  clean = strip_after(strip_after(raw_path, "#"), "?")
+  normalize_segments(String.split(clean, "/"))
+}
+
+## Parse a route pattern template like `/tasks/:id`, dropping empty segments.
+pub fn parse_pattern(template: String) -> List[Segment] {
+  parse_pattern_loop(String.split(template, "/"), [])
+}
+
+fn parse_pattern_loop(parts: List[String], acc: List[Segment]) -> List[Segment] {
+  parts match {
+    [] -> List.reverse(acc)
+    [part, ..rest] -> {
+      if part == "" {
+        parse_pattern_loop(rest, acc)
+      } else {
+        seg = if String.starts_with(part, ":") && String.length(part) > 1 {
+          Param(String.join(List.drop(String.chars(part), 1), ""))
+        } else {
+          Literal(part)
+        }
+        parse_pattern_loop(rest, [seg, ..acc])
+      }
+    }
+  }
+}
+
+## Match a parsed route pattern against normalized path segments, returning captured params.
+pub fn match_pattern(pattern: List[Segment], path: List[String]) -> Option[Map[String, String]] {
+  match_pattern_loop(pattern, path, Map.empty())
+}
+
+fn match_pattern_loop(
+  pattern: List[Segment],
+  path: List[String],
+  params: Map[String, String],
+) -> Option[Map[String, String]] {
+  (pattern, path) match {
+    ([], []) -> Some(params)
+    ([Literal(expected), ..prest], [actual, ..srest]) -> {
+      if expected == actual {
+        match_pattern_loop(prest, srest, params)
+      } else {
+        None
+      }
+    }
+    ([Param(name), ..prest], [actual, ..srest]) -> {
+      match_pattern_loop(prest, srest, Map.insert(params, name, actual))
+    }
+    _        -> None
+  }
+}
+
+fn contains_method(methods: List[Method], target: Method) -> Bool {
+  methods match {
+    [] -> False
+    [m, ..rest] -> {
+      if m == target {
+        True
+      } else {
+        contains_method(rest, target)
+      }
+    }
+  }
+}
+
+fn canonical_methods(found: List[Method]) -> List[Method] {
+  List.filter([Get, Head, Post, Put, Patch, Delete, Options], |m| contains_method(found, m))
+}
+
+## Resolve a method and normalized path against route specs using first-match precedence.
+## Returns `MethodNotAllowed` with canonical deduplicated methods when the path matches another method.
+pub fn resolve(specs: List[MatchSpec], method: Method, path: List[String]) -> RouteOutcome {
+  resolve_loop(specs, method, path, 0, [])
+}
+
+fn resolve_loop(
+  specs: List[MatchSpec],
+  method: Method,
+  path: List[String],
+  index: Int,
+  allowed: List[Method],
+) -> RouteOutcome {
+  specs match {
+    [] -> {
+      allowed match {
+        [] -> NotFound
+        _  -> MethodNotAllowed(canonical_methods(allowed))
+      }
+    }
+    [spec, ..rest] -> {
+      match_pattern(spec.pattern, path) match {
+        None -> resolve_loop(rest, method, path, index + 1, allowed)
+        Some(params) -> {
+          if spec.method == method {
+            Matched(index, params)
+          } else {
+            resolve_loop(rest, method, path, index + 1, [spec.method, ..allowed])
+          }
+        }
+      }
+    }
+  }
+}
+
+## Construct a route for an arbitrary HTTP method and template pattern.
+pub fn route(
+  method: Method,
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  Route(method:, pattern: parse_pattern(template), action:)
+}
+
+## Construct a `GET` route.
+pub fn get(
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  route(Get, template, action)
+}
+
+## Construct a `POST` route.
+pub fn post(
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  route(Post, template, action)
+}
+
+## Construct a `PUT` route.
+pub fn put(
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  route(Put, template, action)
+}
+
+## Construct a `PATCH` route.
+pub fn patch(
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  route(Patch, template, action)
+}
+
+## Construct a `DELETE` route.
+pub fn delete(
+  template: String,
+  action: fn(Request, Map[String, String]) -> Response fails {} uses {},
+) -> Route {
+  route(Delete, template, action)
+}
+
+fn parse_literal_prefix(prefix: String) -> List[Segment] {
+  prefix
+    |> String.split("/")
+    |> List.filter(|part| part != "")
+    |> List.map(Literal)
+}
+
+## Prefix every route in `routes` with the literal segments of `prefix`.
+pub fn mount(prefix: String, routes: List[Route]) -> List[Route] {
+  prefix_segments = parse_literal_prefix(prefix)
+  List.map(routes, |r| {
+    Route(method: r.method, pattern: List.append(prefix_segments, r.pattern), action: r.action)
+  })
+}
+
+fn route_specs(routes: List[Route]) -> List[MatchSpec] {
+  List.map(routes, |r| MatchSpec(method: r.method, pattern: r.pattern))
+}
+
+## Dispatch an incoming request across `routes`, producing 400 on traversal paths,
+## 405 with canonical `Allow` header on method mismatch, and 404 when no route matches.
+pub fn dispatch(routes: List[Route], req: Request) -> Response {
+  raw_segments = request_segments(req)
+  safe_dispatch(routes, req, raw_segments)
+}
+
+fn safe_dispatch(routes: List[Route], req: Request, raw_segments: List[String]) -> Response {
+  dispatch_normalized(routes, req, normalize_segments(raw_segments)) escape {
+    UnsafePath(segment:) -> {
+      Lib.problem(400, "unsafe_path", "Bad Request", "Disallowed path segment `#{segment}`")
+    }
+  }
+}
+
+fn dispatch_normalized(routes: List[Route], req: Request, normalized: List[String]) -> Response {
+  resolve(route_specs(routes), req.method, normalized) match {
+    Matched(index, params) -> {
+      List.get(routes, index) match {
+        Some(matched) -> {
+          f = matched.action
+          f(req, params)
+        }
+        None -> Lib.problem(
+          500,
+          "router_error",
+          "Internal Server Error",
+          "Matched route index missing",
+        )
+      }
+    }
+    MethodNotAllowed(allowed) -> Lib.method_not_allowed(allowed)
+    NotFound -> Lib.problem(404, "not_found", "Not Found", "No route matches #{Request.path(req)}")
+  }
+}
+
+## Extract a required path parameter by name, failing with 400 if absent.
+pub fn param(params: Map[String, String], name: String) -> String fails Lib.HttpError {
+  Map.get(params, name) match {
+    Some(v) -> v
+    None    -> fail Lib.bad_request("missing_param", "Missing path parameter `#{name}`")
+  }
+}
+
+## Extract a required integer path parameter by name, failing with 400 if absent or non-integer.
+pub fn param_int(params: Map[String, String], name: String) -> Int fails Lib.HttpError {
+  raw = param(params, name)
+  Int.parse(raw) escape {
+    ParseError(_) -> fail Lib.bad_request(
+      "invalid_param",
+      "Path parameter `#{name}` must be an integer",
+    )
+  }
+}
+
+## Normalize a request's path segments and run `body`, returning 400 Problem JSON on unsafe segments.
+pub fn with_path(req: Request, body: fn(List[String]) -> Response) -> Response {
+  body(normalize_segments(request_segments(req))) escape {
+    UnsafePath(segment:) -> {
+      Lib.problem(400, "unsafe_path", "Bad Request", "Disallowed path segment `#{segment}`")
+    }
+  }
+}
+
+## Wrap a request handler with a single middleware function.
+pub fn wrap(
+  middleware: fn(Request, fn(Request) -> Response fails {} uses {}) -> Response fails {} uses {},
+  next: fn(Request) -> Response fails {} uses {},
+) -> fn(Request) -> Response {
+  |req| middleware(req, next)
+}
+
+## Compose middlewares in outer-to-inner order around `action`.
+pub fn use_all(
+  middlewares: List[
+    fn(Request, fn(Request) -> Response fails {} uses {}) -> Response fails {} uses {},
+  ],
+  action: fn(Request) -> Response fails {} uses {},
+) -> fn(Request) -> Response {
+  middlewares match {
+    []           -> action
+    [mw, ..rest] -> wrap(mw, use_all(rest, action))
+  }
+}

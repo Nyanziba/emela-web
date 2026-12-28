@@ -1,0 +1,145 @@
+{
+  "fingerprint": "f3b2b7533fd4c476f0be32d94fa0687d4604adeb64015decfbc979b43b62be09",
+  "runs": {
+    "emela 0.29.2+aa404b0": {
+      "targets": [
+        "js",
+        "native",
+        "wasm"
+      ],
+      "tests": {
+        "js": 16,
+        "native": 16,
+        "wasm": 16
+      },
+      "fresh": true,
+      "counterexamples": {
+        "Router.normalize_segments": [
+          {
+            "mutation": "router_allow_dotdot",
+            "target": "js",
+            "input": "normalize_segments [\"..\"]",
+            "expected": "UnsafePath ..",
+            "actual": "[\"..\"]"
+          },
+          {
+            "mutation": "router_allow_encoded_slash",
+            "target": "js",
+            "input": "normalize_segments [\"../secret\"]",
+            "expected": "UnsafePath ../secret",
+            "actual": "[\"../secret\"]"
+          },
+          {
+            "mutation": "router_keep_empty",
+            "target": "js",
+            "input": "normalize_segments [\"\"]",
+            "expected": "[]",
+            "actual": "[\"\"]"
+          }
+        ],
+        "Router.resolve": [
+          {
+            "mutation": "router_skip_405",
+            "target": "js",
+            "input": "resolve basic HEAD [\"tasks\"]",
+            "expected": "MethodNotAllowed GET,POST",
+            "actual": "NotFound"
+          },
+          {
+            "mutation": "router_skip_first_route",
+            "target": "js",
+            "input": "resolve basic POST [\"tasks\"]",
+            "expected": "Matched 0 []",
+            "actual": "Matched 2 []"
+          },
+          {
+            "mutation": "router_literal_starts_with",
+            "target": "js",
+            "input": "resolve basic GET [\"healthx\"]",
+            "expected": "NotFound",
+            "actual": "MethodNotAllowed HEAD"
+          }
+        ],
+        "Page.page_bounds": [
+          {
+            "mutation": "page_off_by_one_total_pages",
+            "target": "js",
+            "input": "page_bounds 1 1 1",
+            "expected": "Ok 1 0 1 false false",
+            "actual": "Ok 2 0 1 false false"
+          },
+          {
+            "mutation": "page_allow_zero_page",
+            "target": "js",
+            "input": "page_bounds 0 0 1",
+            "expected": "InvalidPage 0 1 0",
+            "actual": "Ok 0 0 0 false false"
+          }
+        ],
+        "Limit.check_window": [
+          {
+            "mutation": "limit_off_by_one_elapsed",
+            "target": "js",
+            "input": "check_window 100 1 110 10 1",
+            "expected": "Ok true 0 0 110 1",
+            "actual": "Ok false 0 0 100 1"
+          },
+          {
+            "mutation": "limit_wrong_retry_after",
+            "target": "js",
+            "input": "check_window 100 1 109 10 1",
+            "expected": "Ok false 0 1 100 1",
+            "actual": "Ok false 0 10 100 1"
+          }
+        ]
+      }
+    }
+  },
+  "theorems": {
+    "WebProof.check_window_active_allow": "verification/WebProof/RateLimit.lean:66",
+    "WebProof.check_window_active_deny": "verification/WebProof/RateLimit.lean:93",
+    "WebProof.check_window_bounds": "verification/WebProof/RateLimit.lean:118",
+    "WebProof.check_window_i32_no_overflow": "verification/WebProof/RateLimit.lean:150",
+    "WebProof.check_window_invalid": "verification/WebProof/RateLimit.lean:13",
+    "WebProof.check_window_reset_elapsed": "verification/WebProof/RateLimit.lean:44",
+    "WebProof.check_window_reset_negative_or_rollback": "verification/WebProof/RateLimit.lean:24",
+    "WebProof.match_pattern_isSome_iff": "verification/WebProof/Router.lean:137",
+    "WebProof.match_pattern_length": "verification/WebProof/Router.lean:60",
+    "WebProof.match_pattern_literal_sound": "verification/WebProof/Router.lean:99",
+    "WebProof.match_pattern_mount_prefix": "verification/WebProof/Router.lean:289",
+    "WebProof.match_pattern_param_captured": "verification/WebProof/Router.lean:225",
+    "WebProof.match_pattern_param_keys": "verification/WebProof/Router.lean:271",
+    "WebProof.normalize_append": "verification/WebProof/Path.lean:192",
+    "WebProof.normalize_clean": "verification/WebProof/Path.lean:162",
+    "WebProof.normalize_drops_empty": "verification/WebProof/Path.lean:155",
+    "WebProof.normalize_first_unsafe": "verification/WebProof/Path.lean:149",
+    "WebProof.normalize_idempotent": "verification/WebProof/Path.lean:180",
+    "WebProof.normalize_rejects_dot": "verification/WebProof/Path.lean:109",
+    "WebProof.normalize_rejects_dotdot": "verification/WebProof/Path.lean:119",
+    "WebProof.normalize_rejects_traversal": "verification/WebProof/Path.lean:130",
+    "WebProof.page_bounds_i32_no_overflow": "verification/WebProof/Pagination.lean:266",
+    "WebProof.page_bounds_in_range": "verification/WebProof/Pagination.lean:201",
+    "WebProof.page_bounds_invalid": "verification/WebProof/Pagination.lean:118",
+    "WebProof.page_bounds_nav_flags": "verification/WebProof/Pagination.lean:254",
+    "WebProof.page_bounds_past_end": "verification/WebProof/Pagination.lean:233",
+    "WebProof.page_bounds_range": "verification/WebProof/Pagination.lean:139",
+    "WebProof.page_bounds_total_pages_ceil": "verification/WebProof/Pagination.lean:175",
+    "WebProof.page_bounds_total_pages_zero": "verification/WebProof/Pagination.lean:163",
+    "WebProof.page_bounds_valid_ok": "verification/WebProof/Pagination.lean:130",
+    "WebProof.resolve_first_match": "verification/WebProof/Router.lean:402",
+    "WebProof.resolve_matched_iff": "verification/WebProof/Router.lean:632",
+    "WebProof.resolve_matched_spec": "verification/WebProof/Router.lean:387",
+    "WebProof.resolve_method_not_allowed_canonical": "verification/WebProof/Router.lean:593",
+    "WebProof.resolve_method_not_allowed_iff": "verification/WebProof/Router.lean:576",
+    "WebProof.resolve_mount_prefix": "verification/WebProof/Router.lean:654",
+    "WebProof.resolve_not_found_iff": "verification/WebProof/Router.lean:452",
+    "WebProof.unsafe_offset_overflow": "verification/WebProof/Pagination.lean:308",
+    "WebProof.unsafe_window_end_overflow": "verification/WebProof/RateLimit.lean:189"
+  },
+  "cases": {
+    "Limit.check_window": 280,
+    "Page.page_bounds": 329,
+    "Router.normalize_segments": 111,
+    "Router.resolve": 238
+  }
+}

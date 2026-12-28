@@ -1,0 +1,165 @@
+import Main.{ImportSummary, NewTask, Task, UpdateTask}
+import Std.Clock.{TestClock}
+import Std.FileSystem.{TestFileSystem, TestFiles}
+import Std.Http.Request.{Delete, Post, Put, Request}
+import Std.Http.Response.{Response}
+import Std.Instant
+import Std.Json
+import Std.Map
+import Std.State
+import Web
+import Web.Auth.{Principal, TestAuth}
+import Web.Limit
+import Web.Limit.{StateRateLimiter}
+import Web.Log.{TestLogger}
+import Web.Page.{PageResult}
+import Web.TestClient
+
+@test
+fn std_server_crud_pagination_jsonl_and_errors() {
+  tokens = Map.from_list([("tok", Principal(subject: "alice", roles: ["writer"]))])
+  start = Instant.from_unix_milliseconds(Int64.from_int(1000))
+  (res, logs) = State.run(
+    [],
+    || with TestLogger {
+      (inner, _) = State.run(
+        start,
+        || with TestClock {
+          (r2, _) = State.run(
+            Limit.empty_store(),
+            || with StateRateLimiter(window_seconds: 60, max_requests: 20) {
+              with TestAuth(tokens:) {
+                (r3, _) = State.run([Task(id: 1, title: "one", done: False)], || {
+                  health = TestClient.send(Main.handle_request, TestClient.get("/health"))
+                  unauth = TestClient.send(
+                    Main.handle_request,
+                    TestClient.post_json("/tasks", NewTask(title: "nope")),
+                  )
+                  created = TestClient.send(
+                    Main.handle_request,
+                    TestClient.post_json("/tasks", NewTask(title: "two"))
+                      |> TestClient.with_bearer("tok"),
+                  )
+                  updated = TestClient.send(
+                    Main.handle_request,
+                    Request(
+                      method: Put,
+                      url: "/tasks/2",
+                      headers: [("content-type", "application/json")],
+                      body: Json.encode(UpdateTask(title: "two-done", done: True)),
+                    )
+                      |> TestClient.with_bearer("tok"),
+                  )
+                  imported = TestClient.send(
+                    Main.handle_request,
+                    TestClient.post_jsonl(
+                      "/tasks/import",
+                      [NewTask(title: "three"), NewTask(title: "four")],
+                    )
+                      |> TestClient.with_bearer("tok"),
+                  )
+                  listed = TestClient.send(
+                    Main.handle_request,
+                    TestClient.get("/tasks?page=2&limit=2"),
+                  )
+                  bad_method = TestClient.send(Main.handle_request, Request.new(Delete, "/tasks"))
+                  deleted = TestClient.send(
+                    Main.handle_request,
+                    Request.new(Delete, "/tasks/2") |> TestClient.with_bearer("tok"),
+                  )
+                  after_del = TestClient.send(Main.handle_request, TestClient.get("/tasks/2"))
+                  exported = TestClient.send(Main.handle_request, TestClient.get("/tasks/export"))
+                  (
+                    health,
+                    unauth,
+                    created,
+                    updated,
+                    imported,
+                    listed,
+                    bad_method,
+                    deleted,
+                    after_del,
+                    exported,
+                  )
+                })
+                r3
+              }
+            },
+          )
+          r2
+        },
+      )
+      inner
+    },
+  )
+  (
+    health,
+    unauth,
+    created,
+    updated,
+    imported,
+    listed,
+    bad_method,
+    deleted,
+    after_del,
+    exported,
+  ) = res
+  assert health.status == 200
+  assert unauth.status == 401
+  assert created.status == 201
+  c: Task = TestClient.decode_json(created)
+  assert c == Task(id: 2, title: "two", done: False)
+  assert updated.status == 200
+  u: Task = TestClient.decode_json(updated)
+  assert u == Task(id: 2, title: "two-done", done: True)
+  assert imported.status == 201
+  imp: ImportSummary = TestClient.decode_json(imported)
+  assert imp.imported == 2
+  assert listed.status == 200
+  page: PageResult[Task] = TestClient.decode_json(listed)
+  assert page.meta.total == 4 && List.length(page.items) == 2
+  assert bad_method.status == 405 && Response.header(bad_method, "allow") == Some("GET, POST")
+  assert deleted.status == 204
+  assert after_del.status == 404
+  assert exported.status == 200
+  assert Response.header(exported, "content-type") == Some("application/x-ndjson; charset=utf-8")
+  assert List.length(logs) == 10
+}
+
+@test
+fn persisted_state_survives_across_requests() {
+  tokens = Map.from_list([("tok", Principal(subject: "alice", roles: ["writer"]))])
+  start = Instant.from_unix_milliseconds(Int64.from_int(1000))
+  ((r_post, r_get), _) = State.run(
+    TestFiles(files: [], directories: []),
+    || with TestFileSystem {
+      (inner, _) = State.run(
+        [],
+        || with TestLogger {
+          (out, _) = State.run(
+            start,
+            || with TestClock {
+              with TestAuth(tokens:) {
+                r1 = Main.handle_persisted(
+                  "state.json",
+                  TestClient.post_json("/tasks", NewTask(title: "persisted"))
+                    |> TestClient.with_bearer("tok"),
+                )
+                r2 = Main.handle_persisted("state.json", TestClient.get("/tasks/4"))
+                (r1, r2)
+              }
+            },
+          )
+          out
+        },
+      )
+      inner
+    },
+  )
+  assert r_post.status == 201
+  assert Response.header(r_post, "x-ratelimit-remaining") == Some("59")
+  assert r_get.status == 200
+  assert Response.header(r_get, "x-ratelimit-remaining") == Some("58")
+  fetched: Task = TestClient.decode_json(r_get)
+  assert fetched == Task(id: 4, title: "persisted", done: False)
+}

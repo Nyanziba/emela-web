@@ -1,0 +1,298 @@
+import Std.Clock.{Clock, SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Dynamic.{Decode, DecodeErrors, Encode}
+import Std.Env.{Env, SystemEnv}
+import Std.FileSystem.{
+  FileAccessDenied,
+  FileNotFound,
+  FileSystem,
+  FileSystemFailure,
+  InvalidText,
+  IsADirectory,
+  SystemFileSystem,
+}
+import Std.Http
+import Std.Http.Request.{Delete, Get, Post, Put, Request}
+import Std.Http.Response.{Response}
+import Std.Json
+import Std.Json.{SyntaxError}
+import Std.Map.{Map}
+import Std.State
+import Std.State.{State}
+import Web
+import Web.Auth
+import Web.Auth.{Auth, AuthError, Principal}
+import Web.Limit
+import Web.Limit.{RateLimitStore, RateLimiter, StateRateLimiter, WindowState}
+import Web.Log
+import Web.Log.{ConsoleLogger, Logger}
+import Web.Page
+import Web.Router
+
+## A task record exposed by the example HTTP API.
+pub type Task(id: Int, title: String, done: Bool) derive Eq, Encode, Decode
+
+## Payload for creating a task (`POST /tasks` or `POST /tasks/import`).
+pub type NewTask(title: String) derive Encode, Decode
+
+## Payload for replacing a task (`PUT /tasks/:id`).
+pub type UpdateTask(title: String, done: Bool) derive Encode, Decode
+
+## Summary returned by JSON Lines batch import.
+pub type ImportSummary(imported: Int, items: List[Task]) derive Eq, Encode, Decode
+
+type SavedWindow(key: String, window_start: Int, count: Int) derive Encode, Decode
+
+type PersistedState(tasks: List[Task], origin_sec: Int64, limits: List[SavedWindow])
+  derive Encode, Decode
+
+## Simple env-independent static token auth handler for the standalone example.
+handler DemoAuth: Auth {
+  suspend fn verify(token, resume) {
+    if token == "demo-token" {
+      resume(Principal(subject: "demo", roles: ["writer", "reader"]))
+    } else {
+      fail AuthError(code: "invalid_token", detail: "Invalid bearer token")
+    }
+  }
+}
+
+fn seed_tasks() -> List[Task] {
+  [
+    Task(id: 1, title: "Write schema", done: True),
+    Task(id: 2, title: "Verify Lean proofs", done: True),
+    Task(id: 3, title: "Run multi-target tests", done: False),
+  ]
+}
+
+fn specs() -> List[Router.MatchSpec] {
+  [
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/health")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks")),
+    Router.MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks")),
+    Router.MatchSpec(method: Post, pattern: Router.parse_pattern("/tasks/import")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks/export")),
+    Router.MatchSpec(method: Get, pattern: Router.parse_pattern("/tasks/:id")),
+    Router.MatchSpec(method: Put, pattern: Router.parse_pattern("/tasks/:id")),
+    Router.MatchSpec(method: Delete, pattern: Router.parse_pattern("/tasks/:id")),
+  ]
+}
+
+fn find_task(tasks: List[Task], target_id: Int) -> Option[Task] {
+  List.find(tasks, |t| t.id == target_id)
+}
+
+fn next_task_id(tasks: List[Task]) -> Int {
+  List.fold(tasks, 0, |acc, t| if t.id > acc { t.id } else { acc }) + 1
+}
+
+## Handle a request using ambient `State[List[Task]]`, `State[RateLimitStore]`, `Auth`, `Clock`, and `Logger`.
+pub fn handle_request(req: Request) -> Response
+  uses { Auth, RateLimiter, Logger, State[List[Task]] } {
+  Log.request_logger(
+    req,
+    |r| Web.apply_cors(
+      Web.cors_default(),
+      r,
+      |x| Limit.rate_limit_middleware(
+        |q| Web.header_or(q, "x-client", "default"),
+        x,
+        |y| Router.with_path(y, |path| route(y, path)),
+      ),
+    ),
+  )
+}
+
+fn route(req: Request, path: List[String]) -> Response
+  uses { Auth, State[List[Task]] } {
+  Router.resolve(specs(), req.method, path) match {
+    Router.Matched(0, _) -> Web.json(200, "ok")
+    Router.Matched(1, _) -> list_tasks(req)
+    Router.Matched(2, _) -> create_task(req)
+    Router.Matched(3, _) -> import_tasks(req)
+    Router.Matched(4, _) -> export_tasks()
+    Router.Matched(5, params) -> get_task(params)
+    Router.Matched(6, params) -> update_task(req, params)
+    Router.Matched(7, params) -> delete_task(req, params)
+    Router.Matched(_, _) -> Web.problem(500, "router_error", "Internal Server Error", "Bad route")
+    Router.MethodNotAllowed(allowed) -> Web.method_not_allowed(allowed)
+    Router.NotFound      -> Web.problem(404, "not_found", "Not Found", "No matching route")
+  }
+}
+
+fn list_tasks(req: Request) -> Response uses { State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    page = Web.query_int(req, "page", 1)
+    limit = Web.query_int(req, "limit", 10)
+    store <- State[List[Task]]
+    paged = Page.slice_list(store.get(), page, limit) escape {
+      Page.InvalidPage(..) -> fail Web.bad_request("invalid_page", "page and limit must be >= 1")
+    }
+    Web.json(200, paged)
+  })
+}
+
+fn create_task(req: Request) -> Response uses { Auth, State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    _ = Auth.require_role(req, "writer")
+    body: NewTask = Web.read_json(req)
+    store <- State[List[Task]]
+    current = store.get()
+    task = Task(id: next_task_id(current), title: body.title, done: False)
+    store.set(List.append(current, [task]))
+    Web.json(201, task)
+  })
+}
+
+fn import_tasks(req: Request) -> Response uses { Auth, State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    _ = Auth.require_role(req, "writer")
+    rows: List[NewTask] = Web.read_jsonl(req)
+    store <- State[List[Task]]
+    current = store.get()
+    base = next_task_id(current)
+    (_, created_rev) = List.fold(rows, (base, []), |(id, acc), row| {
+      (id + 1, [Task(id:, title: row.title, done: False), ..acc])
+    })
+    created = List.reverse(created_rev)
+    store.set(List.append(current, created))
+    Web.json(201, ImportSummary(imported: List.length(created), items: created))
+  })
+}
+
+fn export_tasks() -> Response uses { State[List[Task]] } {
+  store <- State[List[Task]]
+  Web.jsonl(200, store.get())
+}
+
+fn get_task(params: Map[String, String]) -> Response uses { State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    id = Router.param_int(params, "id")
+    store <- State[List[Task]]
+    find_task(store.get(), id) match {
+      Some(task) -> Web.json(200, task)
+      None       -> fail Web.not_found("task_not_found", "Task #{id} not found")
+    }
+  })
+}
+
+fn update_task(req: Request, params: Map[String, String]) -> Response
+  uses { Auth, State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    _ = Auth.require_role(req, "writer")
+    id = Router.param_int(params, "id")
+    body: UpdateTask = Web.read_json(req)
+    store <- State[List[Task]]
+    current = store.get()
+    find_task(current, id) match {
+      None -> fail Web.not_found("task_not_found", "Task #{id} not found")
+      Some(_) -> {
+        updated = Task(id:, title: body.title, done: body.done)
+        next_tasks = List.map(current, |t| if t.id == id { updated } else { t })
+        store.set(next_tasks)
+        Web.json(200, updated)
+      }
+    }
+  })
+}
+
+fn delete_task(req: Request, params: Map[String, String]) -> Response
+  uses { Auth, State[List[Task]] } {
+  Web.catch_http_errors(|| {
+    _ = Auth.require_role(req, "writer")
+    id = Router.param_int(params, "id")
+    store <- State[List[Task]]
+    current = store.get()
+    find_task(current, id) match {
+      None -> fail Web.not_found("task_not_found", "Task #{id} not found")
+      Some(_) -> {
+        store.set(List.filter(current, |t| t.id != id))
+        Web.no_content(204)
+      }
+    }
+  })
+}
+
+fn store_from_saved(saved: PersistedState) -> RateLimitStore {
+  pairs = List.map(
+    saved.limits,
+    |w| (w.key, WindowState(window_start: w.window_start, count: w.count)),
+  )
+  RateLimitStore(origin_sec: saved.origin_sec, windows: Map.from_list(pairs))
+}
+
+fn save_from_state(tasks: List[Task], limit_store: RateLimitStore) -> PersistedState {
+  limits = limit_store.windows
+    |> Map.to_list
+    |> List.map(|(k, ws)| SavedWindow(key: k, window_start: ws.window_start, count: ws.count))
+  PersistedState(tasks:, origin_sec: limit_store.origin_sec, limits:)
+}
+
+fn load_state(state_file: String) -> (List[Task], RateLimitStore) uses { FileSystem } {
+  fs <- FileSystem
+  if !fs.exists(state_file) {
+    (seed_tasks(), Limit.empty_store())
+  } else {
+    raw = fs.read_text(state_file) escape {
+      FileNotFound(..)      -> ""
+      FileAccessDenied(..)  -> ""
+      IsADirectory(..)      -> ""
+      InvalidText(..)       -> ""
+      FileSystemFailure(..) -> ""
+    }
+    if raw == "" {
+      (seed_tasks(), Limit.empty_store())
+    } else {
+      decode_saved(raw)
+    }
+  }
+}
+
+fn decode_saved(raw: String) -> (List[Task], RateLimitStore) {
+  saved: PersistedState = Json.decode_all(raw) escape {
+    SyntaxError(..) -> PersistedState(
+      tasks: seed_tasks(),
+      origin_sec: Int64.from_int(-1),
+      limits: [],
+    )
+    DecodeErrors(..) -> PersistedState(
+      tasks: seed_tasks(),
+      origin_sec: Int64.from_int(-1),
+      limits: [],
+    )
+  }
+  (saved.tasks, store_from_saved(saved))
+}
+
+## Handle a request while persisting tasks and rate-limit windows in `state_file`.
+pub fn handle_persisted(state_file: String, req: Request) -> Response
+  uses { Auth, Clock, FileSystem, Logger } {
+  (initial_tasks, initial_limits) = load_state(state_file)
+  ((res, next_tasks), next_limits) = State.run(
+    initial_limits,
+    || with StateRateLimiter(window_seconds: 60, max_requests: 60) {
+      State.run(initial_tasks, || handle_request(req))
+    },
+  )
+  encoded = Json.encode(save_from_state(next_tasks, next_limits))
+  fs <- FileSystem
+  fs.write_text(state_file, encoded) escape {
+    FileNotFound(..)      -> Log.log_error("state_write_failed", Map.empty())
+    FileAccessDenied(..)  -> Log.log_error("state_write_failed", Map.empty())
+    IsADirectory(..)      -> Log.log_error("state_write_failed", Map.empty())
+    FileSystemFailure(..) -> Log.log_error("state_write_failed", Map.empty())
+  }
+  res
+}
+
+## HTTP service entry point compatible with `Std.Http.serve`.
+@entry(Http.serve)
+pub fn app(req: Request) -> Response {
+  with SystemEnv, SystemFileSystem, SystemConsole, SystemClock {
+    with ConsoleLogger, DemoAuth {
+      env <- Env
+      state_file = Option.or(env.get("EMELA_WEB_STATE_FILE"), ".std-server-state.json")
+      handle_persisted(state_file, req)
+    }
+  }
+}

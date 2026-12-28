@@ -1,0 +1,171 @@
+import Std.Clock.{Clock}
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Instant
+import Std.Map.{Map}
+import Std.Semaphore.{Semaphore}
+import Std.State.{State}
+import Std.Task
+import Lib
+
+## Invalid fixed-window rate limit configuration (`window <= 0` or `max_requests <= 0`).
+pub error InvalidLimit(window: Int, max_requests: Int) derive Eq, Show
+
+## Stored counter state for a fixed rate-limit window.
+pub type WindowState(window_start: Int, count: Int) derive Eq, Show
+
+## Long-lived rate limiter store tracking an `Int64` epoch origin so relative seconds stay non-negative past 2038.
+pub type RateLimitStore(origin_sec: Int64, windows: Map[String, WindowState]) derive Eq, Show
+
+## Create an empty `RateLimitStore`.
+pub fn empty_store() -> RateLimitStore {
+  RateLimitStore(origin_sec: Int64.from_int(-1), windows: Map.empty())
+}
+
+## Outcome of evaluating one request against a fixed rate-limit window.
+pub type Decision(allowed: Bool, remaining: Int, retry_after: Int, next: WindowState)
+  derive Eq, Show
+
+## Evaluate one request at `now` against a fixed window without signed 32-bit overflow.
+## Resets the window when `now` precedes `window_start`, state fields are negative, or the window elapsed.
+pub fn check_window(state: WindowState, now: Int, window_size: Int, max_requests: Int) -> Decision
+  fails InvalidLimit {
+  if window_size <= 0 || max_requests <= 0 {
+    fail InvalidLimit(window: window_size, max_requests:)
+  }
+  if state.window_start < 0 || state.count < 0 || now < state.window_start {
+    Decision(
+      allowed: True,
+      remaining: max_requests - 1,
+      retry_after: 0,
+      next: WindowState(window_start: now, count: 1),
+    )
+  } else {
+    elapsed = now - state.window_start
+    if elapsed >= window_size {
+      Decision(
+        allowed: True,
+        remaining: max_requests - 1,
+        retry_after: 0,
+        next: WindowState(window_start: now, count: 1),
+      )
+    } else {
+      if state.count < max_requests {
+        next_count = state.count + 1
+        Decision(
+          allowed: True,
+          remaining: max_requests - next_count,
+          retry_after: 0,
+          next: WindowState(window_start: state.window_start, count: next_count),
+        )
+      } else {
+        Decision(allowed: False, remaining: 0, retry_after: window_size - elapsed, next: state)
+      }
+    }
+  }
+}
+
+fn prune_expired(
+  windows: Map[String, WindowState],
+  rel_now: Int,
+  window_size: Int,
+) -> Map[String, WindowState] {
+  windows
+    |> Map.to_list
+    |> List.filter(|(_, st)| {
+      st.window_start >= 0 && rel_now >= st.window_start && rel_now - st.window_start < window_size
+    })
+    |> Map.from_list
+}
+
+## Rate-limiting effect returning an allow/deny decision for a caller key.
+pub effect RateLimiter {
+  fn allow(key: String) -> Decision fails InvalidLimit
+}
+
+## In-memory fixed-window `RateLimiter` handler backed by `Clock` and `State[RateLimitStore]`.
+## Tracks relative seconds from an `Int64` origin to avoid 2038 signed 32-bit wraparound and prunes expired keys.
+pub handler StateRateLimiter(window_seconds: Int, max_requests: Int): RateLimiter {
+  init(window_seconds: Int, max_requests: Int) {
+    Self(window_seconds:, max_requests:)
+  }
+  fn allow(key) {
+    clock <- Clock
+    store <- State[RateLimitStore]
+    now_sec = Instant.to_unix_milliseconds(clock.now()) / Int64.from_int(1000)
+    st = store.get()
+    (origin, base_windows, rel_now) = if (
+      st.origin_sec < Int64.from_int(0)
+        || now_sec < st.origin_sec
+        || now_sec - st.origin_sec > Int64.from_int(2147483647)
+    ) {
+      (now_sec, Map.empty(), 0)
+    } else {
+      rel = Int64.to_int(now_sec - st.origin_sec)
+      pruned = if self.window_seconds > 0 && Map.size(st.windows) >= 64 {
+        prune_expired(st.windows, rel, self.window_seconds)
+      } else {
+        st.windows
+      }
+      (st.origin_sec, pruned, rel)
+    }
+    current = Option.or(Map.get(base_windows, key), WindowState(window_start: -1, count: 0))
+    decision = check_window(current, rel_now, self.window_seconds, self.max_requests)
+    store.set(
+      RateLimitStore(origin_sec: origin, windows: Map.insert(base_windows, key, decision.next)),
+    )
+    decision
+  }
+}
+
+## Middleware enforcing `RateLimiter` per key, adding `x-ratelimit-remaining` or returning 429.
+pub fn rate_limit_middleware(
+  key_of: fn(Request) -> String,
+  req: Request,
+  next: fn(Request) -> Response,
+) -> Response uses { RateLimiter } {
+  limiter <- RateLimiter
+  apply_decision(limiter.allow(key_of(req)), req, next) escape {
+    InvalidLimit(window:, max_requests:) -> {
+      Lib.problem(
+        500,
+        "invalid_rate_limit",
+        "Internal Server Error",
+        "Invalid rate limit config (window=#{window}, max=#{max_requests})",
+      )
+    }
+  }
+}
+
+fn apply_decision(decision: Decision, req: Request, next: fn(Request) -> Response) -> Response {
+  if decision.allowed {
+    next(req) |> Lib.with_header("x-ratelimit-remaining", Int.to_string(decision.remaining))
+  } else {
+    Lib.too_many_requests(decision.retry_after)
+  }
+}
+
+## Run `body` while holding a permit from `sem`, waiting until one is available.
+pub fn with_concurrency_limit[A, E, R](sem: use Semaphore, body: fn() -> A fails E uses { R }) -> A
+  fails E
+  uses { Async, R } {
+  Semaphore.with_permit(sem, body)
+}
+
+## Run `body` if a permit is immediately available; otherwise return 503 Service Unavailable.
+pub fn try_concurrency_limit[R](sem: use Semaphore, body: fn() -> Response uses { R }) -> Response
+  uses { R } {
+  Semaphore.try_with_permit(sem, body) match {
+    Some(res) -> res
+    None      -> Lib.problem(503, "overloaded", "Service Unavailable", "Concurrency limit reached")
+  }
+}
+
+## Run `body` with a timeout in milliseconds; returns 504 Gateway Timeout if it expires.
+pub fn with_timeout[R](ms: Int, body: fn() -> Response uses { R }) -> Response
+  uses { Async, Clock, R } {
+  Task.timeout(ms, body) match {
+    Some(res) -> res
+    None      -> Lib.problem(504, "gateway_timeout", "Gateway Timeout", "Request exceeded #{ms}ms")
+  }
+}

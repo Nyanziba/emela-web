@@ -1,0 +1,368 @@
+import Data.JsonLines.{LineDecode, LineSyntax}
+import Std.Dynamic.{Decode, DecodeError, DecodeErrors, Dynamic, Encode, Index, Key, Segment}
+import Std.Http.Request.{Delete, Get, Head, Method, Options, Patch, Post, Put, Request}
+import Std.Http.Response.{Response}
+import Std.Json.{SyntaxError}
+
+## A single field-level validation or decoding error in an RFC 9457 Problem response.
+pub type FieldError(path: String, expected: String, actual: String) derive Eq, Show, Encode, Decode
+
+## A structured HTTP error body modeled on RFC 9457 Problem Details.
+## Encodes `type_uri` under the standard `"type"` JSON key.
+pub type Problem(
+  type_uri: String,
+  title: String,
+  status: Int,
+  detail: String,
+  code: String,
+  errors: List[FieldError],
+) derive Eq, Show
+
+impl Problem: Encode {
+  fn to_dynamic(self) {
+    Dynamic.object(
+      [
+        ("type", self.type_uri.to_dynamic()),
+        ("title", self.title.to_dynamic()),
+        ("status", self.status.to_dynamic()),
+        ("detail", self.detail.to_dynamic()),
+        ("code", self.code.to_dynamic()),
+        ("errors", self.errors.to_dynamic()),
+      ],
+    )
+  }
+}
+
+fn decode_field_error(d: Dynamic) -> FieldError fails DecodeError {
+  Decode.from_dynamic(d)
+}
+
+impl Problem: Decode {
+  fn from_dynamic(d) {
+    type_uri = Dynamic.field(d, "type", Dynamic.string)
+    title = Dynamic.field(d, "title", Dynamic.string)
+    status = Dynamic.field(d, "status", Dynamic.int)
+    detail = Dynamic.field(d, "detail", Dynamic.string)
+    code = Dynamic.field(d, "code", Dynamic.string)
+    errors = Dynamic.field(d, "errors", Dynamic.list(decode_field_error))
+    Problem(type_uri:, title:, status:, detail:, code:, errors:)
+  }
+}
+
+## A typed HTTP error that handlers can raise and convert into a Problem response.
+pub error HttpError(
+  status: Int,
+  code: String,
+  title: String,
+  detail: String,
+  fields: List[FieldError],
+) derive Eq, Show
+
+## CORS response header policy.
+pub type CorsConfig(
+  allow_origin: String,
+  allow_methods: List[Method],
+  allow_headers: List[String],
+  max_age: Int,
+) derive Eq, Show
+
+## Build a plain-text UTF-8 HTTP response.
+pub fn text(status: Int, body: String) -> Response {
+  Response.new(status, body)
+    |> Response.add_header("content-type", "text/plain; charset=utf-8")
+}
+
+## Build a JSON HTTP response from any `Encode` value.
+pub fn json[A: Encode](status: Int, value: A) -> Response {
+  Response.new(status, Json.encode(value))
+    |> Response.add_header("content-type", "application/json; charset=utf-8")
+}
+
+## Build a JSON Lines HTTP response from a list of `Encode` records.
+pub fn jsonl[A: Encode](status: Int, rows: List[A]) -> Response {
+  Response.new(status, JsonLines.encode(rows))
+    |> Response.add_header("content-type", "application/x-ndjson; charset=utf-8")
+}
+
+## Build an empty HTTP response (typically 204 No Content).
+pub fn no_content(status: Int) -> Response {
+  Response.new(status, "")
+}
+
+## Add or append a header on a response.
+pub fn with_header(res: Response, name: String, value: String) -> Response {
+  Response.add_header(res, name, value)
+}
+
+## Replace any existing header matching `name` (case-insensitive) with a single `(name, value)` pair.
+pub fn set_header(res: Response, name: String, value: String) -> Response {
+  target = String.to_ascii_lowercase(name)
+  kept = List.filter(res.headers, |(k, _)| String.to_ascii_lowercase(k) != target)
+  Response(status: res.status, headers: List.append(kept, [(name, value)]), body: res.body)
+}
+
+## Build a Problem Details JSON response without field errors.
+pub fn problem(status: Int, code: String, title: String, detail: String) -> Response {
+  problem_with_fields(status, code, title, detail, [])
+}
+
+## Build a Problem Details JSON response with structured field errors.
+pub fn problem_with_fields(
+  status: Int,
+  code: String,
+  title: String,
+  detail: String,
+  errors: List[FieldError],
+) -> Response {
+  body = Problem(type_uri: "urn:emela-web:error:#{code}", title:, status:, detail:, code:, errors:)
+  Response.new(status, Json.encode(body))
+    |> Response.add_header("content-type", "application/problem+json; charset=utf-8")
+}
+
+## Convert an `HttpError` into a Problem Details response (adding `www-authenticate: Bearer` on 401).
+pub fn from_http_error(err: HttpError) -> Response {
+  err match {
+    HttpError(status:, code:, title:, detail:, fields:) -> {
+      res = problem_with_fields(status, code, title, detail, fields)
+      if status == 401 {
+        set_header(res, "www-authenticate", "Bearer")
+      } else {
+        res
+      }
+    }
+  }
+}
+
+## Build a 400 Bad Request `HttpError`.
+pub fn bad_request(code: String, detail: String) -> HttpError {
+  HttpError(status: 400, code:, title: "Bad Request", detail:, fields: [])
+}
+
+## Build a 401 Unauthorized `HttpError`.
+pub fn unauthorized(code: String, detail: String) -> HttpError {
+  HttpError(status: 401, code:, title: "Unauthorized", detail:, fields: [])
+}
+
+## Build a 403 Forbidden `HttpError`.
+pub fn forbidden(code: String, detail: String) -> HttpError {
+  HttpError(status: 403, code:, title: "Forbidden", detail:, fields: [])
+}
+
+## Build a 404 Not Found `HttpError`.
+pub fn not_found(code: String, detail: String) -> HttpError {
+  HttpError(status: 404, code:, title: "Not Found", detail:, fields: [])
+}
+
+## Build a 409 Conflict `HttpError`.
+pub fn conflict(code: String, detail: String) -> HttpError {
+  HttpError(status: 409, code:, title: "Conflict", detail:, fields: [])
+}
+
+## Build a 422 Unprocessable Entity `HttpError` with field errors.
+pub fn unprocessable(code: String, detail: String, fields: List[FieldError]) -> HttpError {
+  HttpError(status: 422, code:, title: "Unprocessable Entity", detail:, fields:)
+}
+
+## Build a 405 Method Not Allowed Problem response with an `allow` header.
+pub fn method_not_allowed(allowed: List[Method]) -> Response {
+  allow = format_allow(allowed)
+  problem(405, "method_not_allowed", "Method Not Allowed", "Allowed methods: #{allow}")
+    |> Response.add_header("allow", allow)
+}
+
+## Build a 429 Too Many Requests Problem response with a `retry-after` header.
+pub fn too_many_requests(retry_after: Int) -> Response {
+  problem(
+    429,
+    "rate_limited",
+    "Too Many Requests",
+    "Rate limit exceeded; retry after #{retry_after}s",
+  )
+    |> Response.add_header("retry-after", Int.to_string(retry_after))
+}
+
+## Run a handler body and turn any `HttpError` into a Problem Details response.
+pub fn catch_http_errors[R](body: fn() -> Response fails HttpError uses { R }) -> Response
+  uses { R } {
+  body() escape {
+    HttpError(status:, code:, title:, detail:, fields:) -> {
+      from_http_error(HttpError(status:, code:, title:, detail:, fields:))
+    }
+  }
+}
+
+## Format a `Dynamic` decoding path (e.g. `items[1].name`).
+pub fn format_path(segments: List[Segment]) -> String {
+  segments
+    |> List.fold("", |acc, seg| {
+      seg match {
+        Key(name) -> if acc == "" { name } else { "#{acc}.#{name}" }
+        Index(i)  -> "#{acc}[#{i}]"
+      }
+    })
+}
+
+fn decode_error_to_field(err: DecodeError) -> FieldError {
+  err match {
+    DecodeError(expected:, actual:, path:) -> {
+      FieldError(path: format_path(path), expected:, actual: Dynamic.kind(actual))
+    }
+  }
+}
+
+## Decode the request body as JSON using `Json.decode_all`.
+## Maps syntax errors to 400 and schema/type mismatches to 422 with `FieldError` details.
+pub fn read_json[A: Decode](req: Request) -> A fails HttpError {
+  Json.decode_all(req.body) escape {
+    SyntaxError(message:, offset:) -> {
+      fail bad_request("invalid_json", "Invalid JSON at offset #{offset}: #{message}")
+    }
+    DecodeErrors(errors:) -> {
+      fields = List.map(errors, decode_error_to_field)
+      fail unprocessable("validation_error", "JSON body did not match expected schema", fields)
+    }
+  }
+}
+
+## Decode the request body as JSON Lines using `Data.JsonLines.decode`.
+## Maps syntax errors to 400 and line decoding errors to 422 with line-prefixed field paths.
+pub fn read_jsonl[A: Decode](req: Request) -> List[A] fails HttpError {
+  JsonLines.decode(req.body) escape {
+    LineSyntax(line:, offset:, message:) -> {
+      fail bad_request(
+        "invalid_jsonl",
+        "Invalid JSON on line #{line} at offset #{offset}: #{message}",
+      )
+    }
+    LineDecode(line:, path:, expected:, actual:) -> {
+      suffix = format_path(path)
+      full_path = if suffix == "" { "line #{line}" } else { "line #{line}.#{suffix}" }
+      fail unprocessable(
+        "validation_error",
+        "JSON Lines record failed validation on line #{line}",
+        [FieldError(path: full_path, expected:, actual:)],
+      )
+    }
+  }
+}
+
+fn find_pair(pairs: List[(String, String)], key: String) -> Option[String] {
+  pairs match {
+    [] -> None
+    [(k, v), ..rest] -> {
+      if k == key {
+        Some(v)
+      } else {
+        find_pair(rest, key)
+      }
+    }
+  }
+}
+
+## Return the first query parameter value matching `name`, if present.
+pub fn query_param(req: Request, name: String) -> Option[String] {
+  find_pair(Request.query(req), name)
+}
+
+## Return the first query parameter value matching `name`, or fail with 400.
+pub fn require_query(req: Request, name: String) -> String fails HttpError {
+  query_param(req, name) match {
+    Some(v) -> v
+    None    -> fail bad_request("missing_query", "Missing required query parameter `#{name}`")
+  }
+}
+
+## Parse an optional integer query parameter, returning `default` when absent.
+## Fails with 400 if present but not a valid `Int`.
+pub fn query_int(req: Request, name: String, default: Int) -> Int fails HttpError {
+  query_param(req, name) match {
+    None -> default
+    Some(raw) -> {
+      Int.parse(raw) escape {
+        ParseError(_) -> {
+          fail bad_request("invalid_query", "Query parameter `#{name}` must be an integer")
+        }
+      }
+    }
+  }
+}
+
+## Return the first case-insensitive header value matching `name`, or `default`.
+pub fn header_or(req: Request, name: String, default: String) -> String {
+  Option.or(Request.header(req, name), default)
+}
+
+## Format an HTTP method as its uppercase token string.
+pub fn format_method(method: Method) -> String {
+  method match {
+    Get     -> "GET"
+    Head    -> "HEAD"
+    Post    -> "POST"
+    Put     -> "PUT"
+    Patch   -> "PATCH"
+    Delete  -> "DELETE"
+    Options -> "OPTIONS"
+  }
+}
+
+fn has_method(methods: List[Method], target: Method) -> Bool {
+  methods match {
+    [] -> False
+    [m, ..rest] -> {
+      if m == target {
+        True
+      } else {
+        has_method(rest, target)
+      }
+    }
+  }
+}
+
+## Format allowed HTTP methods in canonical deduplicated order for the `Allow` header.
+pub fn format_allow(methods: List[Method]) -> String {
+  order = [Get, Head, Post, Put, Patch, Delete, Options]
+  order
+    |> List.filter(|m| has_method(methods, m))
+    |> List.map(format_method)
+    |> List.join(", ")
+}
+
+## Return a default CORS configuration allowing any origin and common JSON API headers.
+pub fn cors_default() -> CorsConfig {
+  CorsConfig(
+    allow_origin: "*",
+    allow_methods: [Get, Head, Post, Put, Patch, Delete, Options],
+    allow_headers: ["content-type", "authorization"],
+    max_age: 600,
+  )
+}
+
+fn add_cors_headers(res: Response, cfg: CorsConfig) -> Response {
+  res
+    |> set_header("access-control-allow-origin", cfg.allow_origin)
+    |> set_header("access-control-allow-methods", format_allow(cfg.allow_methods))
+    |> set_header("access-control-allow-headers", List.join(cfg.allow_headers, ", "))
+    |> set_header("access-control-max-age", Int.to_string(cfg.max_age))
+}
+
+## Apply CORS headers to a handler response, answering CORS preflight `OPTIONS` requests with 204.
+## Plain `OPTIONS` requests without both `Origin` and `Access-Control-Request-Method` pass through.
+pub fn apply_cors[R](
+  cfg: CorsConfig,
+  req: Request,
+  next: fn(Request) -> Response uses { R },
+) -> Response
+  uses { R } {
+  req.method match {
+    Options -> {
+      is_preflight = (Option.is_some(Request.header(req, "origin"))
+        && Option.is_some(Request.header(req, "access-control-request-method")))
+      if is_preflight {
+        add_cors_headers(no_content(204), cfg)
+      } else {
+        add_cors_headers(next(req), cfg)
+      }
+    }
+    _ -> add_cors_headers(next(req), cfg)
+  }
+}

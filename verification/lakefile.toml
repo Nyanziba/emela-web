@@ -1,0 +1,14 @@
+name = "web-proof"
+version = "0.1.0"
+defaultTargets = ["WebProof"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "WebProof"
+
+[[lean_exe]]
+name = "cases"
+root = "Cases"

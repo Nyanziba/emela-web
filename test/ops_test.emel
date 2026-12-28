@@ -1,0 +1,224 @@
+import Auth
+import Auth.{Principal, TestAuth}
+import Lib
+import Limit
+import Limit.{InvalidLimit, StateRateLimiter, WindowState}
+import Log
+import Log.{LogEntry, TestLogger}
+import Std.Clock.{Clock, TestClock}
+import Std.Http.Request.{Get, Request}
+import Std.Http.Response.{Response}
+import Std.Instant
+import Std.Map
+import Std.Semaphore.{Semaphore}
+import Std.State
+
+@test
+fn check_window_bounds_and_reset() {
+  assert (Some(Limit.check_window(WindowState(window_start: 0, count: 0), 0, 0, 2)) escape {
+    InvalidLimit(..) -> None
+  })
+    == None
+  assert (Some(Limit.check_window(WindowState(window_start: 0, count: 0), 0, 10, 0)) escape {
+    InvalidLimit(..) -> None
+  })
+    == None
+
+  d1 = Limit.check_window(WindowState(window_start: -1, count: 0), 100, 10, 2)
+  assert d1.allowed && d1.remaining == 1 && d1.retry_after == 0
+  assert d1.next == WindowState(window_start: 100, count: 1)
+
+  d2 = Limit.check_window(d1.next, 104, 10, 2)
+  assert d2.allowed && d2.remaining == 0 && d2.retry_after == 0
+
+  d3 = Limit.check_window(d2.next, 104, 10, 2)
+  assert !d3.allowed && d3.remaining == 0 && d3.retry_after == 6
+
+  d4 = Limit.check_window(d3.next, 110, 10, 2)
+  assert d4.allowed && d4.remaining == 1 && d4.next == WindowState(window_start: 110, count: 1)
+
+  # Clock moved backward safely resets instead of overflowing.
+  d_back = Limit.check_window(d2.next, 50, 10, 2)
+  assert d_back.allowed && d_back.next == WindowState(window_start: 50, count: 1)
+
+  # Large timestamps near Int max stay overflow-free.
+  max_i32 = 2147483647
+  d_far = Limit.check_window(WindowState(window_start: 0, count: 2), max_i32, 60, 2)
+  assert d_far.allowed && d_far.next == WindowState(window_start: max_i32, count: 1)
+}
+
+@test
+fn rate_limiter_middleware_with_test_clock() {
+  start = Instant.from_unix_milliseconds(Int64.from_int(10000))
+  ((r1, r2, r3, r4), _) = State.run(
+    start,
+    || with TestClock {
+      (out, _) = State.run(
+        Limit.empty_store(),
+        || with StateRateLimiter(window_seconds: 10, max_requests: 2) {
+          req = Request.new(Get, "/ping")
+          key = |_| "client-1"
+          a = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          b = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          c = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          clock <- Clock
+          clock.sleep(10000)
+          d = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          (a, b, c, d)
+        },
+      )
+      out
+    },
+  )
+  assert r1.status == 200 && Response.header(r1, "x-ratelimit-remaining") == Some("1")
+  assert r2.status == 200 && Response.header(r2, "x-ratelimit-remaining") == Some("0")
+  assert r3.status == 429 && Response.header(r3, "retry-after") == Some("10")
+  assert r4.status == 200 && Response.header(r4, "x-ratelimit-remaining") == Some("1")
+
+  # Post-2038 timestamp stays active without signed 32-bit Unix-second wraparound.
+  post_2038 = Instant.from_unix_milliseconds(
+    Int64.from_int(2147483647) * Int64.from_int(1000) + Int64.from_int(5000),
+  )
+  ((p1, p2), _) = State.run(
+    post_2038,
+    || with TestClock {
+      (out, _) = State.run(
+        Limit.empty_store(),
+        || with StateRateLimiter(window_seconds: 60, max_requests: 1) {
+          req = Request.new(Get, "/ping")
+          key = |_| "future-client"
+          first = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          second = Limit.rate_limit_middleware(key, req, |_| Lib.text(200, "ok"))
+          (first, second)
+        },
+      )
+      out
+    },
+  )
+  assert p1.status == 200 && p2.status == 429
+
+  # Expired keys are pruned once the store grows past 64 entries.
+  ((_, final_store), _) = State.run(
+    start,
+    || with TestClock {
+      State.run(
+        Limit.empty_store(),
+        || with StateRateLimiter(window_seconds: 10, max_requests: 2) {
+          req = Request.new(Get, "/ping")
+          hit_many(req, 0, 65)
+          clock <- Clock
+          clock.sleep(10000)
+          Limit.rate_limit_middleware(|_| "fresh", req, |_| Lib.text(200, "ok"))
+        },
+      )
+    },
+  )
+  assert Map.size(final_store.windows) == 1
+}
+
+fn hit_many(req: Request, idx: Int, total: Int) -> () uses { Limit.RateLimiter } {
+  if idx < total {
+    _ = Limit.rate_limit_middleware(|_| "k#{idx}", req, |_| Lib.text(200, "ok"))
+    hit_many(req, idx + 1, total)
+  } else {
+    ()
+  }
+}
+
+@test
+fn auth_and_logger_effects() {
+  assert Auth.parse_bearer("bearer abc123") == Some("abc123")
+  assert Auth.parse_bearer("Bearer abc-._~+/==") == Some("abc-._~+/==")
+  assert Auth.parse_bearer("Bearer   ") == None
+  assert Auth.parse_bearer("Basic abc") == None
+  assert Auth.parse_bearer("Bearer a b") == None
+  assert Auth.parse_bearer("Bearer a\u{00a0}b") == None
+  assert Auth.parse_bearer("Bearer a,b") == None
+  assert Auth.parse_bearer("Bearer \tdemo-token") == None
+  assert Auth.parse_bearer("Bearer  tok") == None
+  assert Auth.parse_bearer("Bearer a=b") == None
+  dup_req = Request.new(Get, "/admin")
+    |> Request.add_header("authorization", "Bearer admin-tok")
+    |> Request.add_header("authorization", "Bearer user-tok")
+  assert Auth.bearer_token(dup_req) == None
+
+  tokens = Map.from_list(
+    [
+      ("admin-tok", Principal(subject: "alice", roles: ["admin"])),
+      ("user-tok", Principal(subject: "bob", roles: ["reader"])),
+    ],
+  )
+  with TestAuth(tokens:) {
+    r_missing = Lib.catch_http_errors(|| {
+      _ = Auth.require_role(Request.new(Get, "/admin"), "admin")
+      Lib.text(200, "ok")
+    })
+    assert r_missing.status == 401
+    assert Response.header(r_missing, "www-authenticate") == Some("Bearer")
+
+    r_dup = Lib.catch_http_errors(|| {
+      _ = Auth.require_role(dup_req, "admin")
+      Lib.text(200, "ok")
+    })
+    assert r_dup.status == 401
+    assert Response.header(r_dup, "www-authenticate") == Some("Bearer")
+
+    r_forbid = Lib.catch_http_errors(|| {
+      req = Request.new(Get, "/admin") |> Request.add_header("authorization", "Bearer user-tok")
+      _ = Auth.require_role(req, "admin")
+      Lib.text(200, "ok")
+    })
+    assert r_forbid.status == 403
+
+    r_ok = Lib.catch_http_errors(|| {
+      req = Request.new(Get, "/admin") |> Request.add_header("authorization", "Bearer admin-tok")
+      p = Auth.require_role(req, "admin")
+      Lib.text(200, p.subject)
+    })
+    assert r_ok.status == 200 && r_ok.body == "alice"
+  }
+
+  (res, entries) = State.run(
+    [],
+    || with TestLogger {
+      Log.request_logger(Request.new(Get, "/health?v=1"), |_| Lib.text(200, "ok"))
+    },
+  )
+  assert res.status == 200
+  assert entries
+    == [
+      LogEntry(
+        level: "info",
+        message: "http_request",
+        fields: Map.from_list([("method", "GET"), ("path", "/health"), ("status", "200")]),
+      ),
+    ]
+}
+
+@test
+fn concurrency_and_timeout_helpers() {
+  with sem = Semaphore(1) {
+    res = Limit.try_concurrency_limit(sem, || {
+      Limit.try_concurrency_limit(sem, || Lib.text(200, "inner"))
+    })
+    assert res.status == 503
+    held = Limit.with_concurrency_limit(sem, || Lib.text(200, "acquired"))
+    assert held.status == 200
+  }
+
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  ((fast, slow), _) = State.run(
+    start,
+    || with TestClock {
+      a = Limit.with_timeout(100, || Lib.text(200, "fast"))
+      b = Limit.with_timeout(50, || {
+        clock <- Clock
+        clock.sleep(200)
+        Lib.text(200, "slow")
+      })
+      (a, b)
+    },
+  )
+  assert fast.status == 200
+  assert slow.status == 504
+}

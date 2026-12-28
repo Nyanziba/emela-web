@@ -1,0 +1,111 @@
+import Main.{CreateTask, ImportResult, TaskRow}
+import Sql.{Sent, Statement, TestDatabase, TestSql}
+import Std.Dynamic.{Dynamic, Text}
+import Std.Dynamic.Number
+import Std.Dynamic.Number.{OutOfRange}
+import Std.Http.Request.{Delete, Post, Request}
+import Std.Http.Response.{Response}
+import Std.State
+import Web.Page.{PageResult}
+import Web.TestClient
+
+fn fake_db() -> TestDatabase {
+  TestDatabase(
+    respond: |stmt: Statement, _| {
+      if String.contains(stmt.text, "count(*)") {
+        Some([Dynamic.object([("total", Dynamic.Number(Number.from_int(2)))])])
+      } else {
+        if String.contains(stmt.text, "returning id as id") {
+          Some(
+            [
+              Dynamic.object(
+                [("id", Dynamic.Number(Number.from_int(1))), ("title", Text("persisted"))],
+              ),
+            ],
+          )
+        } else {
+          if String.contains(stmt.text, "offset ?") {
+            stmt.params match {
+              [_, Dynamic.Number(offset)] -> {
+                offset_val = Number.to_int(offset) escape { OutOfRange(..) -> -1 }
+                if offset_val == 1 {
+                  Some(
+                    [
+                      Dynamic.object(
+                        [("id", Dynamic.Number(Number.from_int(2))), ("title", Text("second"))],
+                      ),
+                    ],
+                  )
+                } else {
+                  Some(
+                    [
+                      Dynamic.object(
+                        [("id", Dynamic.Number(Number.from_int(1))), ("title", Text("persisted"))],
+                      ),
+                    ],
+                  )
+                }
+              }
+              _ -> Some([])
+            }
+          } else {
+            if String.contains(stmt.text, "delete from tasks where id = ?") {
+              stmt.params match {
+                [Dynamic.Number(id_num)] -> {
+                  id_val = Number.to_int(id_num) escape { OutOfRange(..) -> -1 }
+                  if id_val == 999 {
+                    Some([])
+                  } else {
+                    Some([Dynamic.object([("ok", Dynamic.Number(Number.from_int(1)))])])
+                  }
+                }
+                _ -> Some([])
+              }
+            } else {
+              Some([])
+            }
+          }
+        }
+      }
+    },
+    sent: [],
+  )
+}
+
+@test
+fn bun_sqlite_routes_with_test_sql() {
+  (outcomes, _) = State.run(
+    fake_db(),
+    || with TestSql {
+      r_health = Main.route(TestClient.get("/health"))
+      r_list = Main.route(TestClient.get("/tasks?page=2&limit=1"))
+      r_create = Main.route(TestClient.post_json("/tasks", CreateTask(title: "persisted")))
+      r_import = Main.route(
+        TestClient.post_jsonl("/tasks/import", [CreateTask(title: "a"), CreateTask(title: "b")]),
+      )
+      r_bad_json = Main.route(
+        Request(method: Post, url: "/tasks", headers: [], body: "{\"title\":123}"),
+      )
+      r_405 = Main.route(Request.new(Delete, "/health"))
+      r_del = Main.route(Request.new(Delete, "/tasks/1"))
+      r_del_404 = Main.route(Request.new(Delete, "/tasks/999"))
+      (r_health, r_list, r_create, r_import, r_bad_json, r_405, r_del, r_del_404)
+    },
+  )
+  (r_health, r_list, r_create, r_import, r_bad_json, r_405, r_del, r_del_404) = outcomes
+  assert r_health.status == 200
+  assert r_list.status == 200
+  page: PageResult[TaskRow] = TestClient.decode_json(r_list)
+  assert page.meta.total == 2 && page.meta.from == 1
+  assert page.items == [TaskRow(id: 2, title: "second")]
+  assert r_create.status == 201
+  created: TaskRow = TestClient.decode_json(r_create)
+  assert created == TaskRow(id: 1, title: "persisted")
+  assert r_import.status == 201
+  imp: ImportResult = TestClient.decode_json(r_import)
+  assert imp.imported == 2
+  assert r_bad_json.status == 422
+  assert r_405.status == 405 && Response.header(r_405, "allow") == Some("GET")
+  assert r_del.status == 204
+  assert r_del_404.status == 404
+}
