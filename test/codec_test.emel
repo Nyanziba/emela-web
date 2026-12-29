@@ -115,3 +115,20 @@ fn query_and_cors_helpers() {
   assert ok.status == 200
   assert Response.header_values(ok, "access-control-allow-origin") == ["*"]
 }
+
+@test
+fn missing_and_conflicting_resources() {
+  assert Lib.not_found("missing", "Missing task").status == 404
+  assert Lib.conflict("duplicate", "Duplicate task").status == 409
+}
+
+@test
+fn origin_alone_is_not_a_preflight() {
+  req = Request.new(Options, "/tasks") |> Request.add_header("origin", "https://example.com")
+  assert Lib.header_or(req, "origin", "none") == "https://example.com"
+  assert Lib.header_or(req, "access-control-request-method", "none") == "none"
+  cfg = Lib.cors_default()
+  res = Lib.apply_cors(cfg, req, |_| Lib.text(200, "ok"))
+  assert res.status == 200
+  assert Response.header(res, "access-control-max-age") == Some(Int.to_string(cfg.max_age))
+}
