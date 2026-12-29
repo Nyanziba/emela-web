@@ -106,3 +106,29 @@ fn slice_and_batch_ranges_pass_data_check_ranges() {
     |_, rs| Data.check_ranges(rs, 17),
   )
 }
+
+@test
+fn single_items_and_middle_pages() {
+  first = Page.slice_list([1], 1, 1)
+  assert first.items == [1] && !first.meta.has_prev
+  assert Page.page_bounds(1, 3, 1).has_prev
+  middle = Page.slice_list([1, 2, 3], 2, 1)
+  assert middle.items == [2] && middle.meta.has_prev && middle.meta.has_next
+}
+
+@test
+fn pages_partition_the_input_in_order() {
+  List.each(List.range(0, 13), |n| {
+    xs = List.range(0, n)
+    List.each(List.range(1, 7), |limit| {
+      chunks = Data.chunks(xs, limit)
+      List.each(List.range(1, List.length(chunks) + 3), |page| {
+        result = Page.slice_list(xs, page, limit)
+        assert result.items == Option.or(List.get(chunks, page - 1), [])
+        assert result.meta.total_pages == List.length(chunks)
+        assert result.meta.has_prev == (n > 0 && page > 1)
+        assert result.meta.has_next == (page < List.length(chunks))
+      })
+    })
+  })
+}

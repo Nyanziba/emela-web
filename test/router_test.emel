@@ -108,3 +108,14 @@ fn mount_and_dispatch_with_middleware() {
   assert Router.dispatch(literal_mount, Request.new(Get, "/:tenant/ping")).status == 200
   assert Router.dispatch(literal_mount, Request.new(Get, "/acme/ping")).status == 404
 }
+
+@test
+fn pattern_requires_a_name_after_the_colon() {
+  assert Router.parse_pattern("/:/:x") == [Literal(":"), Param("x")]
+}
+
+@test
+fn with_path_rejects_traversal_before_calling_body() {
+  res = Router.with_path(Request.new(Get, "/tasks/../private"), |_| Lib.text(200, "ok"))
+  assert res.status == 400
+}

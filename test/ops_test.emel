@@ -222,3 +222,98 @@ fn concurrency_and_timeout_helpers() {
   assert fast.status == 200
   assert slow.status == 504
 }
+
+@test
+fn bearer_token_alphabet_and_padding() {
+  assert Auth.parse_bearer("\t BeArEr A \t") == Some("A")
+  # RFC 6750 section 2.1: b64token and the example credential.
+  assert Auth.parse_bearer("BEARER mF_9.B5f-4.1JqM") == Some("mF_9.B5f-4.1JqM")
+  alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+  List.each(String.chars(alphabet), |c| {
+    assert Auth.parse_bearer("Bearer #{c}=") == Some("#{c}=")
+  })
+  assert Auth.parse_bearer("Bearer =") == None
+  assert Auth.parse_bearer("Bearer a==b") == None
+  List.each(["@", "[", "`", "{", ":", "*", ",", "!", "\n"], |invalid| {
+    assert Auth.parse_bearer("Bearer a#{invalid}") == None
+  })
+}
+
+@test
+fn warnings_and_errors_keep_fields_and_order() {
+  fields = Map.from_list([("path", "/tasks")])
+  (_, entries) = State.run(
+    [],
+    || with TestLogger {
+      Log.warn("retry", fields)
+      Log.log_error("failed", fields)
+    },
+  )
+  assert entries
+    == [
+      LogEntry(level: "warn", message: "retry", fields:),
+      LogEntry(level: "error", message: "failed", fields:),
+    ]
+}
+
+@test
+fn zero_count_is_valid_but_negative_count_resets() {
+  fresh = Limit.check_window(WindowState(window_start: 5, count: 0), 6, 2, 1)
+  assert fresh.next == WindowState(window_start: 5, count: 1)
+  reset = Limit.check_window(WindowState(window_start: 5, count: -1), 6, 2, 1)
+  assert reset.next == WindowState(window_start: 6, count: 1)
+  expired = Limit.check_window(fresh.next, 7, 2, 1)
+  assert expired.allowed && expired.retry_after == 0
+}
+
+fn request_at(
+  store: Limit.RateLimitStore,
+  seconds: Int,
+  window: Int,
+) -> (Response, Limit.RateLimitStore) {
+  now = Instant.from_unix_milliseconds(Int64.from_int(seconds) * Int64.from_int(1000))
+  (result, _) = State.run(
+    now,
+    || with TestClock {
+      State.run(
+        store,
+        || with StateRateLimiter(window_seconds: window, max_requests: 1) {
+          Limit.rate_limit_middleware(|_| "client", Request.new(Get, "/"), |_| Lib.text(200, "ok"))
+        },
+      )
+    },
+  )
+  result
+}
+
+@test
+fn rate_limit_uses_whole_seconds_from_the_epoch() {
+  (first, store) = request_at(Limit.empty_store(), 0, 2)
+  assert first.status == 200
+  (again, _) = request_at(store, 1, 2)
+  assert again.status == 429
+  assert Response.header(again, "retry-after") == Some("1")
+  (invalid, _) = request_at(store, 1, 0)
+  assert invalid.status == 500
+
+  # The last representable relative second still belongs to this origin.
+  (_, last) = request_at(store, 2147483647, 2)
+  assert last.origin_sec == Int64.from_int(0)
+  assert Map.get(last.windows, "client") == Some(WindowState(window_start: 2147483647, count: 1))
+}
+
+@test
+fn pruning_keeps_active_windows() {
+  expired = WindowState(window_start: 0, count: 1)
+  live = WindowState(window_start: 8, count: 1)
+  keys = List.range(0, 63).map(|i| ("key#{i}", expired))
+  windows = Map.from_list([("client", live), ..keys])
+  store = Limit.RateLimitStore(origin_sec: Int64.from_int(1), windows:)
+  (res, pruned) = request_at(store, 11, 10)
+  assert res.status == 429
+  assert Map.to_list(pruned.windows) == [("client", live)]
+
+  # A one-second window expires on the next whole second.
+  (_, short) = request_at(store, 11, 1)
+  assert Map.size(short.windows) == 1
+}
