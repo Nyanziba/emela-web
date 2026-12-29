@@ -1,6 +1,6 @@
 # AGENTS.md — emela-web AI Authoring Checklist
 
-`emela-web`（`module = "Web"`）を使って Emela 0.29.2 のバックエンドハンドラを書くときの手順です。
+`emela-web`（`module = "Web"`）を使って Emela 0.29.3 のバックエンドハンドラを書くときの手順です。
 
 ## 1. 先に API と検証範囲を確認する
 
@@ -34,7 +34,7 @@
   - `Web.Auth.parse_bearer` / `bearer_token` は RFC 6750 §2.1 `b64token` を厳密検査し、重複 `Authorization` ヘッダ・NBSP・カンマ・余分な空白・非 ASCII を拒否する。
   - `Web.apply_cors` は `Origin` と `Access-Control-Request-Method` を両方持つ `OPTIONS` のみを preflight（204）として扱う。
   - `Web.Router.mount` はリテラルプレフィックス専用（`:param` を解析しない）。
-- **Emela 0.29.2 の構文注意点**:
+- **Emela 0.29.3 の構文注意点**:
   - `import Mod as Alias` と `(expr: Type)` キャストは非対応。
   - 行頭の `||` はゼロ引数ラムダ扱いになるため、論理 OR の `||` は前行末に置くか括弧で囲む。
   - `Std.State.{State}` / `Std.Map.{Map}` を明示インポートし、`Response.add_header` が重複ヘッダを追記する点に注意する。
