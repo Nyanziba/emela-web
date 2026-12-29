@@ -1,6 +1,6 @@
 # emela-web
 
-Emela 0.29.2 向けの、Lean 4.37.0 で中核不変条件を形式検証した軽量バックエンド・Web フレームワーク（`module = "Web"`）です。
+Emela 0.29.3 向けの、Lean 4.37.0 で中核不変条件を形式検証した軽量バックエンド・Web フレームワーク（`module = "Web"`）です。
 
 コア Pome は `Std.*` と `../emela-ai/data` のみに依存しており、JS・Native・Wasm の 3 ターゲットで動作します。Bun / `emela-x/sql` / `emela-x/platform-bun` を使う SQLite アダプタは `examples/bun-sqlite/` に分離しています。
 
@@ -40,7 +40,7 @@ Emela 0.29.2 向けの、Lean 4.37.0 で中核不変条件を形式検証した�
 
 ## 前提環境
 
-- Emela `0.29.2`（`export PATH="$HOME/.emela/bin:$PATH"`）
+- Emela `0.29.3`（`export PATH="$HOME/.emela/bin:$PATH"`）
 - Lean `4.37.0`（`lake` / `leanchecker`）
 - Python `>= 3.11`（標準ライブラリ `tomllib` を利用。この環境の既定 `python3` は `3.15.0`）
 - Node.js `24`（`examples/std-server` ライブ起動・テスト実行）

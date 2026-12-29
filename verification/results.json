@@ -93,6 +93,99 @@
           }
         ]
       }
+    },
+    "emela 0.29.3+6368ef0": {
+      "targets": [
+        "js",
+        "native",
+        "wasm"
+      ],
+      "tests": {
+        "js": 16,
+        "native": 16,
+        "wasm": 16
+      },
+      "fresh": true,
+      "counterexamples": {
+        "Router.normalize_segments": [
+          {
+            "mutation": "router_allow_dotdot",
+            "target": "js",
+            "input": "normalize_segments [\"..\"]",
+            "expected": "UnsafePath ..",
+            "actual": "[\"..\"]"
+          },
+          {
+            "mutation": "router_allow_encoded_slash",
+            "target": "js",
+            "input": "normalize_segments [\"../secret\"]",
+            "expected": "UnsafePath ../secret",
+            "actual": "[\"../secret\"]"
+          },
+          {
+            "mutation": "router_keep_empty",
+            "target": "js",
+            "input": "normalize_segments [\"\"]",
+            "expected": "[]",
+            "actual": "[\"\"]"
+          }
+        ],
+        "Router.resolve": [
+          {
+            "mutation": "router_skip_405",
+            "target": "js",
+            "input": "resolve basic HEAD [\"tasks\"]",
+            "expected": "MethodNotAllowed GET,POST",
+            "actual": "NotFound"
+          },
+          {
+            "mutation": "router_skip_first_route",
+            "target": "js",
+            "input": "resolve basic POST [\"tasks\"]",
+            "expected": "Matched 0 []",
+            "actual": "Matched 2 []"
+          },
+          {
+            "mutation": "router_literal_starts_with",
+            "target": "js",
+            "input": "resolve basic GET [\"healthx\"]",
+            "expected": "NotFound",
+            "actual": "MethodNotAllowed HEAD"
+          }
+        ],
+        "Page.page_bounds": [
+          {
+            "mutation": "page_off_by_one_total_pages",
+            "target": "js",
+            "input": "page_bounds 1 1 1",
+            "expected": "Ok 1 0 1 false false",
+            "actual": "Ok 2 0 1 false false"
+          },
+          {
+            "mutation": "page_allow_zero_page",
+            "target": "js",
+            "input": "page_bounds 0 0 1",
+            "expected": "InvalidPage 0 1 0",
+            "actual": "Ok 0 0 0 false false"
+          }
+        ],
+        "Limit.check_window": [
+          {
+            "mutation": "limit_off_by_one_elapsed",
+            "target": "js",
+            "input": "check_window 100 1 110 10 1",
+            "expected": "Ok true 0 0 110 1",
+            "actual": "Ok false 0 0 100 1"
+          },
+          {
+            "mutation": "limit_wrong_retry_after",
+            "target": "js",
+            "input": "check_window 100 1 109 10 1",
+            "expected": "Ok false 0 1 100 1",
+            "actual": "Ok false 0 10 100 1"
+          }
+        ]
+      }
     }
   },
   "theorems": {

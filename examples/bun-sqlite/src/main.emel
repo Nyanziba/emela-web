@@ -148,7 +148,7 @@ fn delete_task(params: Map[String, String]) -> Response
 ## HTTP service entry point for Bun (`EMELA_JS_HOST=bun emela run`).
 @entry(Http.serve)
 pub fn app(req: Request) -> Response {
-  with Platform, BunSqlite(path: "tasks.db") {
+  with Platform(), BunSqlite(path: "tasks.db") {
     route(req)
   }
 }

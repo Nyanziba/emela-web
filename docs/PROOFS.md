@@ -1,6 +1,6 @@
 # WebProof 形式検証と照合の対応表
 
-照合コンパイラ: `emela 0.29.2+aa404b0` / Lean 4.37.0（`autoImplicit = false`、`warningAsError = true`、外部依存なし）。
+照合コンパイラ: `emela 0.29.3+6368ef0` / Lean 4.37.0（`autoImplicit = false`、`warningAsError = true`、外部依存なし）。
 
 ## 検証サマリ
 
